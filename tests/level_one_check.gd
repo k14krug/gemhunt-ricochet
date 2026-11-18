@@ -18,6 +18,7 @@ func _initialize() -> void:
 
 func run() -> void:
 	level = LEVEL_SCENE.instantiate()
+	level.practice_level = 1
 	root.add_child(level)
 	level.set_physics_process(false)
 	check_input()
@@ -25,9 +26,10 @@ func run() -> void:
 	check_shield_hits_and_loss()
 	check_tank_and_wall()
 	check_portal_circuit()
+	check_campaign()
 	check_diagnostic()
 	if failures.is_empty():
-		print("PASS: controller routing, scoring, safe gold, shields, hits, ricochet, win, loss, replay, and both Portal Circuit routes")
+		print("PASS: controller routing, scoring, shields, hits, ricochet, portals, and the full ten-level run")
 	else:
 		for failure in failures:
 			printerr("FAIL: ", failure)
@@ -207,6 +209,50 @@ func check_portal_circuit() -> void:
 	shell = Level.Shell.new(bank.center + normal * 40, -normal)
 	level._advance_shell(shell, 0.12)
 	expect(shell.bounced and shell.velocity.normalized().dot(normal) > 0.99, "the sloped ricochet wall reflects along its own normal")
+
+
+func check_campaign() -> void:
+	root.remove_child(level)
+	level.free()
+	level = LEVEL_SCENE.instantiate()
+	root.add_child(level)
+	level.set_physics_process(false)
+	tap(ORANGE_PAD)
+	tap(BLUE_PAD)
+	level.lives = 5
+	level.charges.assign([3, 1])
+	var names: Array[String] = []
+	for number in range(1, 11):
+		expect(level.level_number == number, "campaign loads arena %d" % number)
+		expect(not names.has(level.level_name), "arena %d has a distinct title" % number)
+		names.append(level.level_name)
+		expect(level.phase == Level.Phase.PLAYING and level.points == 0, "arena %d begins with a fresh score" % number)
+		expect(level.pads.devices == [ORANGE_PAD, BLUE_PAD], "arena %d keeps both controller slots" % number)
+		expect(level.lives == 5 and level.charges == [3, 1], "arena %d keeps shared lives and shield charges" % number)
+		expect(level.gold.size() == 2 and level.shells.is_empty() and level.team_time == 0.0, "arena %d clears transient state" % number)
+		for at in level.spawn_points + level.initial_gold + [level.green_home]:
+			expect(not level._blocks_runner(at), "arena %d has reachable spawns and pickups" % number)
+		if number == 5:
+			expect(level.level_name == "PORTAL CIRCUIT" and level.portals.size() == 2, "campaign Level 5 loads Portal Circuit")
+		level.cooldown = INF
+		for pickup in 6:
+			if level.phase == Level.Phase.PLAYING and not level.gold.is_empty():
+				collect_gold(pickup % 2)
+		expect(level.phase == Level.Phase.COMPLETE, "arena %d can be cleared by collecting gold" % number)
+		expect(level.has_next_level() == (number < 10), "only the finale ends the run")
+		tap(ORANGE_PAD if number % 2 == 0 else BLUE_PAD)
+		if number == 1:
+			tap(ORANGE_PAD)
+			expect(level.level_number == 2 and level.charges == [3, 1], "both pads confirming together preserves shield charges")
+	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.charges == [1, 1], "A after the finale starts a fresh run")
+	level.points = Level.GOAL - 1
+	level._collect_gold(0, level.gold[0])
+	tap(ORANGE_PAD)
+	level.lives = 1
+	level._hit_player(0, &"tank")
+	expect(level.phase == Level.Phase.GAME_OVER and level.level_number == 2, "game over keeps the defeated arena on screen")
+	tap(BLUE_PAD)
+	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.both_joined(), "A after a loss starts Level 1 with the same controllers")
 
 
 func check_diagnostic() -> void:

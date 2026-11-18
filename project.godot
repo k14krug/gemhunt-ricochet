@@ -3,7 +3,7 @@ config_version=5
 [application]
 
 config/name="GemHunt: Ricochet"
-run/main_scene="res://level_five.tscn"
+run/main_scene="res://level_one.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 
 [display]

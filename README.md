@@ -1,6 +1,6 @@
 # GemHunt: Ricochet
 
-The current fullscreen playtest opens **Level 5, Portal Circuit**. Level 1 uses the same arena renderer and is still available. Both playtests use a 10-point target and six shared lives.
+The fullscreen game starts at **Level 1** and runs through ten arenas, including **Portal Circuit** at Level 5. Each arena has a 10-point target. The team starts the run with six shared lives.
 
 ## Launch on Windows
 
@@ -14,15 +14,15 @@ $project = '\\wsl.localhost\Ubuntu\home\kkrug\projects\gemhunt-ricochet'
 & $godot --path $project --fullscreen
 ```
 
-To play Level 1, append `res://level_one.tscn` to the launch command. To open the editor, use `--editor` in place of `--fullscreen` and press **F5** to play Portal Circuit. On another PC, set `$godot` to the extracted executable and `$project` to the folder containing `project.godot`.
+To practice Portal Circuit on its own, append `res://level_five.tscn` to the launch command. To open the editor, use `--editor` in place of `--fullscreen` and press **F5** to start the campaign. On another PC, set `$godot` to the extracted executable and `$project` to the folder containing `project.godot`.
 
-## Play Portal Circuit
+## Play the campaign
 
 1. Press **A** on both pads to join as orange and blue. Move with the **left stick** and press **A** during play to spend a shield charge. Each player starts with one. The green gem gives its collector another.
 2. Gold is worth one point. After a pickup, the segmented ring marks a suggested gem for your partner and counts down your four-second teamwork window. If your partner picks up either gold gem in time, you gain **two bonus points**.
-3. Run into either cyan portal near midcourt. Keep holding the stick to emerge inside the opposite edge and run straight into the arena. Use the shortcut to turn a long gold chase into a short one or to leave a tank's firing lane.
+3. In Portal Circuit and the later portal arenas, run into either cyan portal. Keep holding the stick to emerge inside the opposite edge. Use the shortcut to reach gold or leave a tank's firing lane.
 4. Avoid red tanks and their shells. The shooting tank shows an amber line before firing. A shell turns violet after bouncing off the striped wall and can disable the shooter on a return hit. The solid wall blocks runners and shells. The cyan energy wall lets runners pass and stops shells. A hit costs one shared life, then the player respawns briefly protected.
-5. Press **A** on either joined pad at **Level complete** or **Game over** to replay with the same controller assignments.
+5. Press **A** on either joined pad at **Level complete** to advance. Your controllers, remaining lives, and shield charges carry forward. Each arena starts with a fresh score. At **Game over** or **Run complete**, press **A** to start a fresh run at Level 1. In standalone practice, **A** replays Portal Circuit.
 
 **F11** toggles fullscreen. **Esc** exits.
 

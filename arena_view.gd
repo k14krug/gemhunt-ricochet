@@ -382,9 +382,16 @@ func _draw_overlay() -> void:
 	if level.phase == Level.Phase.READY:
 		_panel("GemHunt: Ricochet", "Press A on both controllers to join", "Left stick moves  /  A uses a shield", CYAN)
 	elif level.phase == Level.Phase.COMPLETE:
-		_panel("Level complete", "%d gold points  /  %d lives left" % [level.points, level.lives], "Press A to play again", GOLD)
+		var result := "%d gold points  /  %d lives left" % [level.points, level.lives]
+		if level.has_next_level():
+			_panel("Level complete", result, "Press A for Level %d" % (level.level_number + 1), GOLD)
+		elif level.practice_level > 0:
+			_panel("Level complete", result, "Press A to play again", GOLD)
+		else:
+			_panel("Run complete", "All %d arenas cleared  /  %d lives left" % [level.level_number, level.lives], "Press A to start a new run", GOLD)
 	elif level.phase == Level.Phase.GAME_OVER:
-		_panel("Game over", "%d / %d gold points" % [level.points, Level.GOAL], "Press A to try again", RED)
+		var action := "Press A to restart at Level 1" if level.practice_level == 0 else "Press A to try again"
+		_panel("Game over", "Level %d  /  %d of %d gold points" % [level.level_number, level.points, Level.GOAL], action, RED)
 	elif not level.both_joined():
 		_panel("Controller disconnected", "Press A on a controller to fill the open slot", "Your run will resume", INK)
 

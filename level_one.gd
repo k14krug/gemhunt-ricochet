@@ -4,6 +4,7 @@ signal feedback(cue: StringName, at: Vector2, slot: int)
 
 const LocalPads = preload("res://local_pads.gd")
 const Wall = preload("res://arena_wall.gd")
+const Layouts = preload("res://arena_layouts.gd")
 const ARENA := Rect2(8, 8, 1264, 704)
 const WALL := Rect2(1184, 204, 14, 302)
 const SPAWNS := [Vector2(251, 588), Vector2(863, 588)]
@@ -51,6 +52,7 @@ class Shell:
 		velocity = direction * SHOT_SPEED
 
 
+@export_range(0, 10) var practice_level := 0
 @onready var pads: LocalPads = $LocalPads
 var level_number := 1
 var level_name := "THE FIRST ARENA"
@@ -89,6 +91,7 @@ var disabled_time := 0.0
 var bank_next := false
 var target_slot := 0
 var shells: Array[Shell] = []
+var result_confirm_frame := -1
 
 
 func _ready() -> void:
@@ -96,13 +99,43 @@ func _ready() -> void:
 	pads.players_changed.connect(_on_players_changed)
 	feedback.connect($ArenaView.show_feedback)
 	feedback.connect($ArenaAudio.play_cue)
-	_configure_arena()
+	_configure_arena(maxi(1, practice_level))
 	reset_round()
 
 
-func _configure_arena() -> void:
-	gold_spots.assign(GOLD_SPOTS)
-	walls.append(Wall.new(WALL.get_center(), Vector2(WALL.size.y, WALL.size.x), PI / 2.0, Wall.Kind.RICOCHET))
+func _configure_arena(number: int) -> void:
+	level_number = number
+	var layout: Dictionary = Layouts.ARENAS.get(number, {})
+	level_name = layout.get("name", "THE FIRST ARENA")
+	spawn_points.assign(layout.get("spawns", SPAWNS))
+	initial_gold.assign(layout.get("gold", INITIAL_GOLD))
+	gold_spots.assign(layout.get("spots", GOLD_SPOTS))
+	var patrol_route: Array = layout.get("patrol", [PATROL_START, PATROL_END])
+	patrol_start = patrol_route[0]
+	patrol_end = patrol_route[1]
+	shooter = layout.get("shooter", SHOOTER)
+	sentry = layout.get("sentry", Vector2.INF)
+	green_home = layout.get("green", GREEN_HOME)
+	portals.clear()
+	portal_exits.clear()
+	if layout.has("portal_y"):
+		var y: float = layout["portal_y"]
+		portals.assign([Vector2(28, y), Vector2(1252, y)])
+		portal_exits.assign([Vector2(85, y), Vector2(1195, y)])
+	walls.clear()
+	if number == 1:
+		walls.append(Wall.new(WALL.get_center(), Vector2(WALL.size.y, WALL.size.x), PI / 2.0, Wall.Kind.RICOCHET))
+		bank_aim = Vector2.RIGHT
+		return
+	for spec: Array in layout["walls"]:
+		walls.append(Wall.new(spec[1], Vector2(spec[2], spec[3]), spec[4], spec[0]))
+	for wall in walls:
+		if wall.kind == Wall.Kind.RICOCHET:
+			var axis := Vector2.from_angle(wall.angle)
+			var offset := clampf((shooter - wall.center).dot(axis), -wall.size.x * 0.4, wall.size.x * 0.4)
+			var target: Vector2 = layout.get("bank_target", wall.center + axis * offset)
+			bank_aim = shooter.direction_to(target)
+			break
 
 
 func _on_players_changed() -> void:
@@ -113,8 +146,17 @@ func _on_players_changed() -> void:
 func _on_a_pressed(slot: int) -> void:
 	match phase:
 		Phase.COMPLETE, Phase.GAME_OVER:
-			reset_round()
+			if practice_level == 0:
+				result_confirm_frame = Engine.get_process_frames()
+			if phase == Phase.COMPLETE and has_next_level():
+				_configure_arena(level_number + 1)
+				reset_round(true)
+			else:
+				_configure_arena(maxi(1, practice_level))
+				reset_round()
 		Phase.PLAYING:
+			if result_confirm_frame == Engine.get_process_frames():
+				return
 			if both_joined() and charges[slot] > 0 and shield_time[slot] <= 0.0:
 				charges[slot] -= 1
 				shield_time[slot] = SHIELD_DURATION
@@ -125,13 +167,18 @@ func both_joined() -> bool:
 	return pads.joined(0) and pads.joined(1)
 
 
-func reset_round() -> void:
+func has_next_level() -> bool:
+	return practice_level == 0 and level_number < Layouts.LAST_LEVEL
+
+
+func reset_round(keep_loadout := false) -> void:
 	points = 0
-	lives = STARTING_LIVES
+	if not keep_loadout:
+		lives = STARTING_LIVES
+		charges.assign([1, 1])
 	positions.assign(spawn_points)
 	moving.assign([0.0, 0.0])
 	facing.assign([Vector2.UP, Vector2.UP])
-	charges.assign([1, 1])
 	shield_time.assign([0.0, 0.0])
 	protection.assign([0.0, 0.0])
 	gold.assign(initial_gold)
@@ -401,6 +448,8 @@ func _replenish_gold() -> void:
 
 
 func _safe_gold_spot(spot: Vector2) -> bool:
+	if not _has_pickup_clearance(spot):
+		return false
 	for player in positions:
 		if spot.distance_to(player) < 105.0:
 			return false
@@ -411,6 +460,18 @@ func _safe_gold_spot(spot: Vector2) -> bool:
 		return false
 	for shell in shells:
 		if _near_shot_lane(spot, shell.position, shell.position + shell.velocity * 0.5):
+			return false
+	return true
+
+
+func _has_pickup_clearance(spot: Vector2) -> bool:
+	var patrol_lane := Geometry2D.get_closest_point_to_segment(spot, patrol_start, patrol_end)
+	if minf(spot.distance_to(patrol_lane), minf(spot.distance_to(shooter), spot.distance_to(sentry))) < 70.0:
+		return false
+	if spot.distance_to(green_home) < 55.0:
+		return false
+	for wall in walls:
+		if wall.contains(spot, PICKUP_RADIUS):
 			return false
 	return true
 
