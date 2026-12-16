@@ -90,6 +90,7 @@ var heart_given := false
 const POWERS := ["", "", "Slow", "Clear", "Phase", "Vanish", "Clear", "Slow", "Phase", "Wings", "Wings"]
 const SHOT_UNLOCK := 6
 var phase := Phase.READY
+var player_count := 2
 var points := 0
 var lives := STARTING_LIVES
 var positions: Array[Vector2] = [SPAWNS[0], SPAWNS[1]]
@@ -155,16 +156,25 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		toggle = event.pressed and not event.echo and event.keycode == KEY_F1
 	elif event is InputEventJoypadButton and event.pressed:
-		toggle = event.button_index == JOY_BUTTON_BACK
-		if event.button_index == JOY_BUTTON_X:
-			_fire(pads.devices.find(event.device))
+		var slot := pads.devices.find(event.device)
+		match event.button_index:
+			JOY_BUTTON_BACK:
+				toggle = player_count == 2 or slot >= 0
+			JOY_BUTTON_START:
+				if phase == Phase.READY and not rules_open and slot == 0:
+					player_count = 1
+					pads.player_limit = player_count
+					sentry_target = 0
+					phase = Phase.PLAYING
+			JOY_BUTTON_X:
+				_fire(slot)
 	if toggle:
 		rules_open = not rules_open
 		$ArenaView.queue_redraw()
 
 
 func _fire(slot: int) -> void:
-	if rules_open or phase != Phase.PLAYING or not both_joined() or slot < 0 or not ammo[slot]:
+	if rules_open or phase != Phase.PLAYING or not controllers_ready() or slot < 0 or not ammo[slot]:
 		return
 	ammo[slot] = false
 	var shot := Shell.new(positions[slot], facing[slot])
@@ -175,7 +185,7 @@ func _fire(slot: int) -> void:
 
 
 func _on_players_changed() -> void:
-	if phase == Phase.READY and both_joined():
+	if phase == Phase.READY and controllers_ready():
 		phase = Phase.PLAYING
 
 
@@ -195,14 +205,14 @@ func _on_a_pressed(slot: int) -> void:
 		Phase.PLAYING:
 			if result_confirm_frame == Engine.get_process_frames():
 				return
-			if both_joined() and charges[slot] > 0 and shield_time[slot] <= 0.0:
+			if controllers_ready() and charges[slot] > 0 and shield_time[slot] <= 0.0:
 				charges[slot] -= 1
 				shield_time[slot] = SHIELD_DURATION
 				feedback.emit(&"shield", positions[slot], slot)
 
 
-func both_joined() -> bool:
-	return pads.joined(0) and pads.joined(1)
+func controllers_ready() -> bool:
+	return pads.joined(0) and (player_count == 1 or pads.joined(1))
 
 
 func has_next_level() -> bool:
@@ -222,7 +232,7 @@ func reset_round(keep_loadout := false) -> void:
 	elapsed = 0.0
 	sentry_wait = 3.1
 	sentry_warning = 0.0
-	sentry_target = 1
+	sentry_target = player_count - 1
 	sentry_off = 0.0
 	patrol_off = 0.0
 	slow_left = 0.0
@@ -251,7 +261,8 @@ func reset_round(keep_loadout := false) -> void:
 	if level_number >= 2:
 		_place_power(POWERS[level_number])
 	$ArenaView.clear_feedback()
-	phase = Phase.PLAYING if both_joined() else Phase.READY
+	if phase != Phase.READY:
+		phase = Phase.PLAYING
 
 
 func _physics_process(delta: float) -> void:
@@ -260,7 +271,7 @@ func _physics_process(delta: float) -> void:
 	if phase == Phase.READY:
 		_move_players(delta)
 		return
-	if phase != Phase.PLAYING or not both_joined():
+	if phase != Phase.PLAYING or not controllers_ready():
 		return
 	_move_players(delta)
 	team_time = maxf(0.0, team_time - delta)
@@ -271,7 +282,7 @@ func _physics_process(delta: float) -> void:
 	_update_powers(delta)
 	_update_tanks(delta)
 	_update_shells(delta)
-	for slot in 2:
+	for slot in player_count:
 		if phase != Phase.PLAYING:
 			break
 		if ((patrol_off <= 0.0 and positions[slot].distance_to(patrol) < PLAYER_RADIUS + TANK_RADIUS)
@@ -288,7 +299,7 @@ func _physics_process(delta: float) -> void:
 
 func _move_players(delta: float) -> void:
 	var bounds := ARENA.grow(-PLAYER_RADIUS - 2.0)
-	for slot in 2:
+	for slot in player_count:
 		var movement := pads.stick_for(slot)
 		moving[slot] = movement.length()
 		if movement != Vector2.ZERO:
@@ -362,7 +373,7 @@ func _update_tanks(delta: float) -> void:
 	aim_direction = shooter.direction_to(positions[target_slot])
 	if aim_direction == Vector2.ZERO:
 		aim_direction = Vector2.LEFT
-	target_slot = 1 - target_slot
+	target_slot = (target_slot + 1) % player_count
 	aim_time = AIM_DURATION
 	feedback.emit(&"warning", shooter, -1)
 
@@ -382,7 +393,7 @@ func _update_sentry(delta: float) -> void:
 			sentry_aim = sentry.direction_to(positions[sentry_target])
 			if sentry_aim == Vector2.ZERO:
 				sentry_aim = Vector2.LEFT
-			sentry_target = 1 - sentry_target
+			sentry_target = (sentry_target + 1) % player_count
 			sentry_warning = AIM_DURATION
 			feedback.emit(&"warning", sentry, -1)
 
@@ -432,8 +443,8 @@ func _shell_hit(shell: Shell, finish: Vector2) -> bool:
 	var first := INF
 	var victim := -1
 	# Player shots pass through both partners.
-	var player_count := 2 if shell.owner < 0 else 0
-	for slot in player_count:
+	var potential_victims := player_count if shell.owner < 0 else 0
+	for slot in potential_victims:
 		var radius := PLAYER_RADIUS + SHOT_RADIUS
 		if shield_time[slot] > 0.0:
 			radius += 9.0
@@ -557,7 +568,7 @@ func _collect_gold(slot: int, at: Vector2) -> void:
 	collected[slot] += 1
 	points += 1
 	feedback.emit(&"gold", at, slot)
-	if team_time > 0.0 and team_slot != slot:
+	if team_time > 0.0 and (player_count == 1 or team_slot != slot):
 		points += TEAM_BONUS
 		combos += 1
 		if level_number >= SHOT_UNLOCK:
@@ -589,8 +600,8 @@ func _replenish_gold() -> void:
 func _safe_gold_spot(spot: Vector2) -> bool:
 	if spot.distance_to(power_at) < 60.0 or not _has_pickup_clearance(spot):
 		return false
-	for player in positions:
-		if spot.distance_to(player) < 105.0:
+	for slot in player_count:
+		if spot.distance_to(positions[slot]) < 105.0:
 			return false
 	for gem in gold:
 		if spot.distance_to(gem) < 110.0:
@@ -641,7 +652,7 @@ func _update_powers(delta: float) -> void:
 	if phase_left > 0.0:
 		phase_left = maxf(0.0, phase_left - delta)
 		if phase_left == 0.0:
-			for slot in 2:
+			for slot in player_count:
 				if _blocks_runner(positions[slot]):
 					positions[slot] = spawn_points[slot]
 					protection[slot] = RESPAWN_PROTECTION
@@ -676,15 +687,19 @@ func _near_shot_lane(spot: Vector2, start: Vector2, end: Vector2) -> bool:
 	return closest.distance_to(spot) < 50.0
 
 
+func bonus_slot() -> int:
+	return 0 if player_count == 1 else 1 - team_slot
+
+
 func _update_team_hint() -> void:
 	if team_slot < 0 or gold.has(team_hint):
 		return
-	var partner := positions[1 - team_slot]
+	var runner := positions[bonus_slot()]
 	var shortest := INF
 	for at in gold:
-		var distance := partner.distance_to(at)
+		var distance := runner.distance_to(at)
 		for side in portals.size():
-			var via_portal := partner.distance_to(portals[side]) + portal_exits[1 - side].distance_to(at)
+			var via_portal := runner.distance_to(portals[side]) + portal_exits[1 - side].distance_to(at)
 			distance = minf(distance, via_portal)
 		if distance < shortest:
 			shortest = distance

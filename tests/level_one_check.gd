@@ -28,9 +28,10 @@ func run() -> void:
 	check_portal_circuit()
 	check_campaign()
 	check_team_play()
+	check_solo()
 	check_diagnostic()
 	if failures.is_empty():
-		print("PASS: controller routing, scoring, shields, hits, ricochet, portals, and the full ten-level run")
+		print("PASS: solo and co-op campaigns, controller routing, scoring, shields, hits, ricochet, and portals")
 	else:
 		for failure in failures:
 			printerr("FAIL: ", failure)
@@ -62,9 +63,9 @@ func check_input() -> void:
 	Input.joy_connection_changed.emit(BLUE_PAD, false)
 	var before := level.cooldown
 	level._physics_process(FRAME)
-	expect(not level.both_joined() and level.cooldown == before, "disconnect pauses hazards")
+	expect(not level.controllers_ready() and level.cooldown == before, "disconnect pauses hazards")
 	tap(BLUE_PAD)
-	expect(level.both_joined() and level.phase == Level.Phase.PLAYING, "replacement resumes the current run")
+	expect(level.controllers_ready() and level.phase == Level.Phase.PLAYING, "replacement resumes the current run")
 
 
 func check_pickups_and_win() -> void:
@@ -95,7 +96,7 @@ func check_pickups_and_win() -> void:
 	expect(level.points == 10 and level.phase == Level.Phase.COMPLETE, "ten points wins")
 	tap(BLUE_PAD)
 	expect(level.phase == Level.Phase.PLAYING, "blue can replay from a win")
-	expect(level.both_joined() and level.points == 0 and level.lives == 6, "replay keeps pads and restores shared stats")
+	expect(level.controllers_ready() and level.points == 0 and level.lives == 6, "replay keeps pads and restores shared stats")
 
 
 func check_shield_hits_and_loss() -> void:
@@ -178,7 +179,7 @@ func check_portal_circuit() -> void:
 	level.set_physics_process(false)
 	tap(ORANGE_PAD)
 	tap(BLUE_PAD)
-	expect(level.level_number == 5 and level.both_joined(), "Portal Circuit starts through the regular join flow")
+	expect(level.level_number == 5 and level.controllers_ready(), "Portal Circuit starts through the regular join flow")
 	var y := level.portals[0].y
 	level.positions.assign([Vector2(45, y - 12), Vector2(1235, y + 10)])
 	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, -1.0)
@@ -261,7 +262,7 @@ func check_campaign() -> void:
 	level._hit_player(0, &"tank")
 	expect(level.phase == Level.Phase.GAME_OVER and level.level_number == 2, "game over keeps the defeated arena on screen")
 	tap(BLUE_PAD)
-	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.both_joined(), "A after a loss starts Level 1 with the same controllers")
+	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.controllers_ready(), "A after a loss starts Level 1 with the same controllers")
 
 
 func check_team_play() -> void:
@@ -312,6 +313,80 @@ func check_team_play() -> void:
 	expect(shot.position.x > 1200, "shells travel through marked portals")
 	level.reset_round()
 	expect(not level.ammo.has(true) and level.phase_left == 0.0 and level.combos == 0, "replay clears power state")
+
+
+func check_solo() -> void:
+	level.free()
+	level = LEVEL_SCENE.instantiate()
+	root.add_child(level)
+	level.set_physics_process(false)
+	tap(ORANGE_PAD)
+	tap(BLUE_PAD, JOY_BUTTON_START)
+	expect(level.phase == Level.Phase.READY, "an unjoined pad cannot start solo")
+	tap(ORANGE_PAD, JOY_BUTTON_START)
+	expect(level.phase == Level.Phase.PLAYING and level.player_count == 1, "joined pad starts solo")
+	expect(level.charges[0] == 1, "starting solo keeps the starting shield")
+	tap(BLUE_PAD)
+	tap(BLUE_PAD, JOY_BUTTON_BACK)
+	expect(not level.pads.joined(1) and not level.rules_open, "an extra pad cannot join or pause a solo run")
+	tap(ORANGE_PAD)
+	expect(level.charges[0] == 0 and level.shield_time[0] > 0.0, "A shields during solo play")
+	var start := level.positions[0]
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 1.0)
+	level._physics_process(FRAME)
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 0.0)
+	expect(level.positions[0].x > start.x, "the solo runner moves with the joined stick")
+
+	level.positions[1] = level.gold[0]
+	send_shell_through(level.positions[1])
+	level._physics_process(FRAME)
+	expect(level.points == 0 and level.lives == 6, "the unused player cannot collect gold or be hit by shells")
+	level.positions[1] = level.shooter
+	level._physics_process(FRAME)
+	expect(level.lives == 6, "the unused player cannot collide with a tank")
+	level.cooldown = 0.0
+	level._update_tanks(FRAME)
+	expect(level.aim_direction.is_equal_approx(level.shooter.direction_to(level.positions[0])) and level.target_slot == 0, "the main shooter keeps targeting the solo runner")
+
+	collect_gold(0)
+	expect(level.team_hint.is_finite() and level.bonus_slot() == 0, "the solo bonus highlights gold for the only runner")
+	collect_gold(0)
+	expect(level.points == 4 and level.combos == 1, "one runner can complete a gold pair")
+	Input.joy_connection_changed.emit(ORANGE_PAD, false)
+	var elapsed_before := level.elapsed
+	level._physics_process(1.0)
+	expect(not level.controllers_ready() and level.elapsed == elapsed_before, "unplugging the solo controller pauses the run")
+	tap(BLUE_PAD)
+	expect(level.controllers_ready() and level.pads.devices == [BLUE_PAD, -1] and level.points == 4, "a replacement controller resumes solo in the first slot")
+
+	for number in range(1, 11):
+		expect(level.level_number == number and level.player_count == 1, "solo reaches arena %d with one player" % number)
+		if number == 5:
+			level.sentry_wait = 0.0
+			level._update_tanks(FRAME)
+			expect(level.sentry_aim.is_equal_approx(level.sentry.direction_to(level.positions[0])) and level.sentry_target == 0, "the sentry keeps targeting the solo runner")
+		if number == 6:
+			collect_gold(0)
+			collect_gold(0)
+			expect(level.ammo[0], "a solo pair earns a shot in Level 6")
+			tap(BLUE_PAD, JOY_BUTTON_X)
+			expect(not level.ammo[0] and level.shells.size() == 1 and level.shells[0].owner == 0, "the solo runner can fire")
+		for pickup in Level.GOAL:
+			if level.phase == Level.Phase.PLAYING:
+				level._collect_gold(0, level.positions[0])
+		expect(level.phase == Level.Phase.COMPLETE, "solo clears arena %d" % number)
+		tap(BLUE_PAD)
+	expect(level.level_number == 1 and level.player_count == 1 and level.controllers_ready(), "a solo rematch keeps one controller and returns to Level 1")
+
+	level.free()
+	level = PORTAL_SCENE.instantiate()
+	root.add_child(level)
+	level.set_physics_process(false)
+	tap(ORANGE_PAD)
+	tap(ORANGE_PAD, JOY_BUTTON_START)
+	level.sentry_wait = 0.0
+	level._update_tanks(FRAME)
+	expect(level.level_number == 5 and level.sentry_aim.is_equal_approx(level.sentry.direction_to(level.positions[0])), "a solo Portal Circuit practice starts with the sentry targeting the only runner")
 
 
 func check_diagnostic() -> void:

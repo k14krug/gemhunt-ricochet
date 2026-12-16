@@ -9,6 +9,7 @@ const PLAYER_COLORS := [Color("ff9b50"), Color("63c7ff")]
 const PLAYER_NAMES := ["Orange", "Blue"]
 
 var devices: Array[int] = [NO_DEVICE, NO_DEVICE]
+var player_limit := 2
 
 
 func _ready() -> void:
@@ -22,7 +23,7 @@ func _input(event: InputEvent) -> void:
 			a_pressed.emit(slot)
 		else:
 			slot = devices.find(NO_DEVICE)
-			if slot != -1:
+			if slot >= 0 and slot < player_limit:
 				devices[slot] = event.device
 				players_changed.emit()
 	elif event is InputEventKey and event.pressed and not event.echo:

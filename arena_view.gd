@@ -63,7 +63,7 @@ func _process(delta: float) -> void:
 		bursts[index].remaining -= delta
 		if bursts[index].remaining <= 0.0:
 			bursts.remove_at(index)
-	for slot in 2:
+	for slot in level.player_count:
 		stride[slot] += level.moving[slot] * delta * 24.0
 	var patrol_target := _closest_runner(level.patrol) - level.patrol
 	var sentry_target := _closest_runner(level.sentry) - level.sentry if level.sentry.is_finite() else Vector2.LEFT
@@ -77,7 +77,9 @@ func _process(delta: float) -> void:
 
 
 func _closest_runner(at: Vector2) -> Vector2:
-	return level.positions[0] if at.distance_squared_to(level.positions[0]) < at.distance_squared_to(level.positions[1]) else level.positions[1]
+	if level.player_count == 1 or at.distance_squared_to(level.positions[0]) < at.distance_squared_to(level.positions[1]):
+		return level.positions[0]
+	return level.positions[1]
 
 
 func show_feedback(cue: StringName, at: Vector2, slot: int) -> void:
@@ -86,7 +88,7 @@ func show_feedback(cue: StringName, at: Vector2, slot: int) -> void:
 	if STATUS_TEXT.has(cue):
 		_set_status("%s %s" % [Pads.PLAYER_NAMES[slot], STATUS_TEXT[cue]], EFFECT_COLORS[cue])
 	elif cue == &"team":
-		_set_status("+2 TEAMWORK", GOLD)
+		_set_status("+2 GOLD BONUS" if level.player_count == 1 else "+2 TEAMWORK", GOLD)
 	elif cue == &"disable":
 		_set_status("TANK OFFLINE", BANK)
 	elif cue == &"power":
@@ -127,7 +129,7 @@ func _draw() -> void:
 			for spark in 7:
 				var direction := Vector2.from_angle(TAU * spark / 7.0)
 				draw_line(burst.at + direction * (radius + 1), burst.at + direction * (radius + 7), Color(burst.color, fade), 1.5, true)
-	for slot in 2:
+	for slot in level.player_count:
 		if level.pads.joined(slot):
 			_draw_player(slot)
 	_draw_hud()
@@ -155,12 +157,12 @@ func _draw_rules() -> void:
 	_bevel(Rect2(230, 66, 820, 588), Color("10172e"), CYAN, Color("171f46"))
 	_center(Vector2(640, 119), "GEMHUNT    /    HOW TO PLAY", 29, GOLD)
 	var rows := [
-		"Score 10 together in each arena. You share six lives.",
+		"Score 10 in each arena. You start the run with six lives.",
 		"Left stick moves. Press A to shield. Green adds a charge.",
-		"Gold is +1. When the ring starts, the other player can",
-		"grab either gold within 4 seconds for +2 teamwork points.",
-		"From Level 6, finish a combo to earn one shot. Press X",
-		"to fire where you face. You cannot hit your partner.",
+		"Gold is +1. Grab a second gold within 4 seconds for +2.",
+		"Collect both gems in solo or take turns in co-op.",
+		"From Level 6, finish a pair to earn a shot. Press X to fire.",
+		"Your shot travels where you face and passes through your partner.",
 		"Striped walls bounce shots. Violet rebounds can stun tanks.",
 		"Solid walls block everyone. Run through blue cover to dodge.",
 		"Cyan gates link the edges. In Levels 8 and 10 shots travel too.",
@@ -406,7 +408,7 @@ func _draw_hud() -> void:
 		draw_rect(Rect2(572, 45, 136.0 * minf(1.0, float(level.points) / Level.GOAL), 3), GOLD)
 	_heart(Vector2(1201, 30))
 	_text(Vector2(1220, 37), str(level.lives), 21, INK)
-	for slot in 2:
+	for slot in level.player_count:
 		var tint: Color = Pads.PLAYER_COLORS[slot]
 		var width := 42 + mini(level.charges[slot], 5) * 17
 		var x := 32.0 if slot == 0 else 1246.0 - width
@@ -421,8 +423,11 @@ func _draw_hud() -> void:
 			_center(Vector2(205 if slot == 0 else 1075, 689), "X  READY", 16, tint)
 	_text(Vector2(1024, 36), "F1 / VIEW   Rules", 14, MUTED)
 	if level.team_time > 0.0:
-		var partner := 1 - level.team_slot
-		_center(Vector2(640, 668), "%s   GRAB GOLD FOR +2" % Pads.PLAYER_NAMES[partner].to_upper(), 16, Pads.PLAYER_COLORS[partner])
+		var runner := level.bonus_slot()
+		var prompt := "GRAB GOLD FOR +2"
+		if level.player_count == 2:
+			prompt = "%s   %s" % [Pads.PLAYER_NAMES[runner].to_upper(), prompt]
+		_center(Vector2(640, 668), prompt, 16, Pads.PLAYER_COLORS[runner])
 	var effects: PackedStringArray = []
 	if level.phase_left > 0.0:
 		effects.append("PHASE %.1f" % level.phase_left)
@@ -452,7 +457,10 @@ func _heart(at: Vector2) -> void:
 
 func _draw_overlay() -> void:
 	if level.phase == Level.Phase.READY:
-		_panel("GemHunt: Ricochet", "Press A on both controllers to join", "Left stick moves  /  A uses a shield", CYAN)
+		if level.pads.joined(0):
+			_panel("GemHunt: Ricochet", "Menu / Start to play solo", "Press A on a second controller for two players", CYAN)
+		else:
+			_panel("GemHunt: Ricochet", "Press A to join", "Play solo or with a second controller", CYAN)
 	elif level.phase == Level.Phase.COMPLETE:
 		var result := "%d gold points  /  %d lives left" % [level.points, level.lives]
 		if level.has_next_level():
@@ -464,15 +472,17 @@ func _draw_overlay() -> void:
 	elif level.phase == Level.Phase.GAME_OVER:
 		var action := "Press A to restart at Level 1" if level.practice_level == 0 else "Press A to try again"
 		_panel("Game over", "Level %d  /  %d of %d gold points" % [level.level_number, level.points, Level.GOAL], action, RED)
-	elif not level.both_joined():
+	elif not level.controllers_ready():
 		_panel("Controller disconnected", "Press A on a controller to fill the open slot", "Your run will resume", INK)
 
 	if level.phase in [Level.Phase.COMPLETE, Level.Phase.GAME_OVER]:
 		_bevel(Rect2(380, 447, 520, 96), Color("11152f"), Color("7d83b0"), Color("27264b"))
-		_center(Vector2(640, 476), "TEAMWORK BONUSES    %d" % level.combos, 18, GOLD)
-		for slot in 2:
+		var bonus_label := "GOLD BONUSES" if level.player_count == 1 else "TEAMWORK BONUSES"
+		_center(Vector2(640, 476), "%s    %d" % [bonus_label, level.combos], 18, GOLD)
+		for slot in level.player_count:
 			var detail := "%s    %d gold    %d stuns" % [Pads.PLAYER_NAMES[slot], level.collected[slot], level.stuns[slot]]
-			_center(Vector2(515 + slot * 250, 516), detail, 16, Pads.PLAYER_COLORS[slot])
+			var x := 640 if level.player_count == 1 else 515 + slot * 250
+			_center(Vector2(x, 516), detail, 16, Pads.PLAYER_COLORS[slot])
 
 
 func _panel(title: String, detail: String, action: String, color: Color) -> void:
