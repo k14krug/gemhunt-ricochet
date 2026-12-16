@@ -55,6 +55,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if level.rules_open:
+		return
 	motion_time += delta
 	status_time = maxf(0.0, status_time - delta)
 	for index in range(bursts.size() - 1, -1, -1):
@@ -65,6 +67,8 @@ func _process(delta: float) -> void:
 		stride[slot] += level.moving[slot] * delta * 24.0
 	var patrol_target := _closest_runner(level.patrol) - level.patrol
 	var sentry_target := _closest_runner(level.sentry) - level.sentry if level.sentry.is_finite() else Vector2.LEFT
+	if level.sentry_warning > 0.0:
+		sentry_target = level.sentry_aim
 	var aims := [patrol_target.angle(), level.aim_direction.angle(), sentry_target.angle()]
 	for index in turret_angles.size():
 		var speed := 22.0 if index == 1 and level.aim_time > 0.0 else 12.0
@@ -84,7 +88,9 @@ func show_feedback(cue: StringName, at: Vector2, slot: int) -> void:
 	elif cue == &"team":
 		_set_status("+2 TEAMWORK", GOLD)
 	elif cue == &"disable":
-		_set_status("SHOOTER DISABLED", BANK)
+		_set_status("TANK OFFLINE", BANK)
+	elif cue == &"power":
+		_set_status(level.power.to_upper() + "!", CYAN)
 
 
 func _set_status(message: String, color: Color) -> void:
@@ -110,6 +116,8 @@ func _draw() -> void:
 			_draw_gem(at, GOLD, 13.0, false)
 		if level.green_cooldown <= 0.0:
 			_draw_gem(level.green_home, GREEN, 12.0, true)
+		if level.power_at.is_finite():
+			_draw_power()
 		if level.team_time > 0.0 and level.team_hint.is_finite():
 			_draw_team_ring()
 		for burst in bursts:
@@ -124,6 +132,45 @@ func _draw() -> void:
 			_draw_player(slot)
 	_draw_hud()
 	_draw_overlay()
+	if level.rules_open:
+		_draw_rules()
+
+
+func _draw_power() -> void:
+	var at := level.power_at
+	var colors := {"Slow": Color("539bff"), "Clear": BANK, "Phase": INK, "Vanish": Color("ff7cba"), "Wings": GOLD, "Life": RED}
+	var color: Color = colors[level.power]
+	if level.power == "Life":
+		_heart(at)
+	else:
+		_draw_gem(at, color, 13.0, false)
+		if level.power == "Wings":
+			for side in [-1, 1]:
+				_poly([at + Vector2(side * 11, 0), at + Vector2(side * 28, -10), at + Vector2(side * 18, 6)], INK)
+	_center(at + Vector2(0, 31), level.power.to_upper(), 13, color)
+
+
+func _draw_rules() -> void:
+	draw_rect(Level.ARENA, Color("050919df"))
+	_bevel(Rect2(230, 66, 820, 588), Color("10172e"), CYAN, Color("171f46"))
+	_center(Vector2(640, 119), "GEMHUNT    /    HOW TO PLAY", 29, GOLD)
+	var rows := [
+		"Score 10 together in each arena. You share six lives.",
+		"Left stick moves. Press A to shield. Green adds a charge.",
+		"Gold is +1. When the ring starts, the other player can",
+		"grab either gold within 4 seconds for +2 teamwork points.",
+		"From Level 6, finish a combo to earn one shot. Press X",
+		"to fire where you face. You cannot hit your partner.",
+		"Striped walls bounce shots. Violet rebounds can stun tanks.",
+		"Solid walls block everyone. Run through blue cover to dodge.",
+		"Cyan gates link the edges. In Levels 8 and 10 shots travel too.",
+		"Slow buys time. Clear removes enemy shots. Phase crosses walls.",
+		"Vanish stops the main shooter. Wings combines all four effects.",
+		"Grab a heart for one extra life when your team is down to two."
+	]
+	for index in rows.size():
+		_center(Vector2(640, 166 + 35 * index), rows[index], 19, INK)
+	_center(Vector2(640, 620), "F1   /   VIEW     •     BACK TO GAME", 17, CYAN)
 
 
 func _draw_rim() -> void:
@@ -150,6 +197,9 @@ func _draw_rim() -> void:
 
 func _draw_portal(at: Vector2, left_side: bool) -> void:
 	var center := at + Vector2(6.0 if left_side else -6.0, 0.0)
+	if level.shell_portals():
+		draw_circle(center, 36.0, BANK, false, 3.0, true)
+		_center(center + Vector2(0, 83), "SHOTS", 13, BANK)
 	var pulse := 0.85 + 0.15 * sin(motion_time * 4.0)
 	draw_set_transform(center, 0.0, Vector2(0.46, 1.0))
 	for edge in range(8):
@@ -199,17 +249,21 @@ func _draw_wall(wall: Wall) -> void:
 
 func _draw_hazards() -> void:
 	if level.aim_time > 0.0:
-		_draw_warning()
+		_draw_warning(level.shooter, level.aim_direction, level.aim_time)
+	if level.sentry_warning > 0.0:
+		_draw_warning(level.sentry, level.sentry_aim, level.sentry_warning)
 	var heading := 0.0 if level.patrol_direction > 0.0 else PI
-	_draw_tank(level.patrol, heading, turret_angles[0], false)
+	_draw_tank(level.patrol, heading, turret_angles[0], level.patrol_off > 0.0)
 	var disabled := level.disabled_time > 0.0
 	_draw_tank(level.shooter, 0.2, turret_angles[1], disabled)
 	if level.sentry.is_finite():
-		_draw_tank(level.sentry, PI, turret_angles[2], false)
+		_draw_tank(level.sentry, PI, turret_angles[2], level.sentry_off > 0.0)
 	if disabled:
 		_center(level.shooter + Vector2(0, 44), "OFFLINE  %.1fs" % level.disabled_time, 13, BANK)
 	for shell in level.shells:
 		var tint := BANK if shell.bounced else AMBER
+		if shell.owner >= 0:
+			tint = CYAN
 		var at: Vector2 = shell.position
 		var tail: Vector2 = shell.velocity.normalized() * 29.0
 		draw_line(at - tail, at, Color(tint, 0.16), 11.0, true)
@@ -218,13 +272,13 @@ func _draw_hazards() -> void:
 		draw_line(at - tail.normalized() * 5.0, at, INK, 4.0, true)
 
 
-func _draw_warning() -> void:
-	var origin := level.shooter + level.aim_direction * 33.0
-	var end := level.warning_end(origin)
+func _draw_warning(at: Vector2, direction: Vector2, remaining: float) -> void:
+	var origin := at + direction * 33.0
+	var end := level.warning_end(origin, direction)
 	draw_line(origin, end, Color(RED, 0.16), 9.0, true)
 	draw_dashed_line(origin, end, AMBER, 1.8, 10.0, false, true)
 	draw_circle(end, 4.0, AMBER, false, 1.3, true)
-	draw_arc(level.shooter, 30.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - level.aim_time / Level.AIM_DURATION), 32, AMBER, 2.0, true)
+	draw_arc(at, 30.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - remaining / Level.AIM_DURATION), 32, AMBER, 2.0, true)
 
 
 func _draw_tank(at: Vector2, heading: float, turret: float, disabled: bool) -> void:
@@ -287,6 +341,11 @@ func _draw_team_ring() -> void:
 func _draw_player(slot: int) -> void:
 	var at := level.positions[slot]
 	var color: Color = Pads.PLAYER_COLORS[slot]
+	if level.ammo[slot]:
+		var tip := at + level.facing[slot] * 34.0
+		var wing := level.facing[slot].orthogonal() * 5.0
+		var base := tip - level.facing[slot] * 8.0
+		_poly([tip, base - wing, base + wing], CYAN)
 	var move := level.moving[slot]
 	var facing := level.facing[slot]
 	var side := -1.0 if facing.x < -0.05 else 1.0
@@ -358,6 +417,19 @@ func _draw_hud() -> void:
 				_badge(Vector2(x + 36 + icon * 17, 682), tint, count > 0)
 			if count > 5:
 				_text(Vector2(x + 121, 687), "+%d" % (count - 5), 12, tint)
+		if level.ammo[slot]:
+			_center(Vector2(205 if slot == 0 else 1075, 689), "X  READY", 16, tint)
+	_text(Vector2(1024, 36), "F1 / VIEW   Rules", 14, MUTED)
+	if level.team_time > 0.0:
+		var partner := 1 - level.team_slot
+		_center(Vector2(640, 668), "%s   GRAB GOLD FOR +2" % Pads.PLAYER_NAMES[partner].to_upper(), 16, Pads.PLAYER_COLORS[partner])
+	var effects: PackedStringArray = []
+	if level.phase_left > 0.0:
+		effects.append("PHASE %.1f" % level.phase_left)
+	if level.slow_left > 0.0:
+		effects.append("SLOW %.1f" % level.slow_left)
+	if not effects.is_empty():
+		_center(Vector2(375, 35), "    ".join(effects), 15, CYAN)
 	if status_time > 0.0:
 		_center(Vector2(640, 690), status, 15, status_color)
 
@@ -394,6 +466,13 @@ func _draw_overlay() -> void:
 		_panel("Game over", "Level %d  /  %d of %d gold points" % [level.level_number, level.points, Level.GOAL], action, RED)
 	elif not level.both_joined():
 		_panel("Controller disconnected", "Press A on a controller to fill the open slot", "Your run will resume", INK)
+
+	if level.phase in [Level.Phase.COMPLETE, Level.Phase.GAME_OVER]:
+		_bevel(Rect2(380, 447, 520, 96), Color("11152f"), Color("7d83b0"), Color("27264b"))
+		_center(Vector2(640, 476), "TEAMWORK BONUSES    %d" % level.combos, 18, GOLD)
+		for slot in 2:
+			var detail := "%s    %d gold    %d stuns" % [Pads.PLAYER_NAMES[slot], level.collected[slot], level.stuns[slot]]
+			_center(Vector2(515 + slot * 250, 516), detail, 16, Pads.PLAYER_COLORS[slot])
 
 
 func _panel(title: String, detail: String, action: String, color: Color) -> void:

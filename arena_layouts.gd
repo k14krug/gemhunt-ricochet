@@ -54,7 +54,6 @@ const ARENAS := {
 			Vector2(911, 352), Vector2(987, 124), Vector2(1097, 582), Vector2(1150, 332),
 		],
 		"portal_y": 354.0,
-		"bank_target": Vector2(911, 251),
 		"walls": [
 			[Wall.Kind.SOLID, Vector2(449, 364), 152, 24, 0.0],
 			[Wall.Kind.ENERGY, Vector2(730, 424), 129, 16, 0.0],
@@ -63,6 +62,7 @@ const ARENAS := {
 	},
 	6: {
 		"name": "THE SWITCHBACK",
+		"sentry": Vector2(993, 334),
 		"patrol": [Vector2(656, 222), Vector2(1050, 222)],
 		"shooter": Vector2(295, 228),
 		"gold": [Vector2(214, 444), Vector2(1038, 470)],

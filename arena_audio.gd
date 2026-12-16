@@ -16,6 +16,7 @@ func _ready() -> void:
 		voices.append(voice)
 	_make_cue(&"gold", 740.0, 1040.0, 0.09)
 	_make_cue(&"team", 660.0, 1320.0, 0.21)
+	_make_cue(&"power", 520.0, 1570.0, 0.25)
 	_make_cue(&"green", 410.0, 820.0, 0.14)
 	_make_cue(&"warning", 460.0, 580.0, 0.15)
 	_make_cue(&"shot", 190.0, 72.0, 0.13)

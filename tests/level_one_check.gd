@@ -27,6 +27,7 @@ func run() -> void:
 	check_tank_and_wall()
 	check_portal_circuit()
 	check_campaign()
+	check_team_play()
 	check_diagnostic()
 	if failures.is_empty():
 		print("PASS: controller routing, scoring, shields, hits, ricochet, portals, and the full ten-level run")
@@ -139,10 +140,18 @@ func check_tank_and_wall() -> void:
 	level.shells.clear()
 	level.cooldown = 0.0
 	level._physics_process(FRAME)
-	expect(level.aim_time > 0.0 and level.aim_direction == Vector2.RIGHT, "bank shot warns along the marked wall")
+	expect(level.aim_direction.is_equal_approx(level.shooter.direction_to(level.positions[1])), "second warning targets Blue instead of a fixed wall")
 	for frame in 120:
 		level._physics_process(FRAME)
-	expect(level.disabled_time > 0.0 and level.shells.is_empty(), "bank shot returns to disable its own shooter")
+	expect(level.disabled_time == 0.0, "second shot no longer guarantees a self-hit")
+	level.shells.clear()
+	level.positions[0] = Vector2(1100, 354)
+	level.cooldown = 0.0
+	level._physics_process(FRAME)
+	level.positions[0] = Level.SPAWNS[0]
+	for frame in 120:
+		level._physics_process(FRAME)
+	expect(level.disabled_time > 0.0, "dodging after lock can still cause a natural self-hit")
 	level._update_tanks(Level.DISABLE_DURATION)
 	expect(level.disabled_time == 0.0 and level.aim_time == 0.0, "shooter recovers after its disabled interval")
 	var shell := Level.Shell.new(Vector2(1168, 400), Vector2.RIGHT)
@@ -255,6 +264,56 @@ func check_campaign() -> void:
 	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.both_joined(), "A after a loss starts Level 1 with the same controllers")
 
 
+func check_team_play() -> void:
+	level._configure_arena(6)
+	level.reset_round()
+	var before := level.gold[0]
+	level._physics_process(FRAME)
+	expect(before != level.gold[0], "gold moves after the opener")
+	level._collect_gold(0, before)
+	level._collect_gold(1, level.gold[1])
+	expect(level.ammo == [false, true] and level.combos == 1, "combo awards only the finisher")
+	tap(ORANGE_PAD, JOY_BUTTON_BACK)
+	var time := level.cooldown
+	level._physics_process(1.0)
+	tap(BLUE_PAD, JOY_BUTTON_X)
+	expect(level.rules_open and level.cooldown == time and level.ammo[1], "rules suspend the game")
+	tap(BLUE_PAD, JOY_BUTTON_BACK)
+	expect(not level.rules_open, "either controller can close rules")
+	level.positions.assign([Vector2(395, 228), Vector2(515, 228)])
+	level.facing[1] = Vector2.LEFT
+	tap(BLUE_PAD, JOY_BUTTON_X)
+	tap(BLUE_PAD, JOY_BUTTON_X)
+	expect(level.shells.size() == 1 and not level.ammo[1], "X spends exactly one shot")
+	for tick in 30:
+		level._update_shells(FRAME)
+	expect(level.lives == 6 and level.stuns[1] == 1, "friendly shot passes through partner and stuns tank")
+	level._configure_arena(5)
+	level.reset_round()
+	level.sentry_wait = 0.0
+	level._update_tanks(FRAME)
+	expect(level.sentry_warning > 0.0, "second shooter warns")
+	level._update_tanks(1.0)
+	expect(level.shells.size() == 1, "second shooter fires")
+	level.power = "Wings"
+	level._take_power(0)
+	expect(level.phase_left > 0.0 and level.slow_left > 0.0 and level.disabled_time > 0.0, "winged power activates timers")
+	expect(level.charges[0] == 2 and level.shells.is_empty(), "winged power clears shots and adds shield")
+	level.lives = 3
+	level._hit_player(0, &"tank")
+	expect(level.power == "Life" and level.power_at.is_finite(), "heart appears at two lives")
+	level.positions[0] = level.power_at
+	level._check_pickups(0)
+	expect(level.lives == 3, "heart restores one life")
+	level._configure_arena(8)
+	level.reset_round()
+	var shot := Level.Shell.new(Vector2(30, level.portals[0].y), Vector2.LEFT)
+	level._advance_shell(shot, FRAME)
+	expect(shot.position.x > 1200, "shells travel through marked portals")
+	level.reset_round()
+	expect(not level.ammo.has(true) and level.phase_left == 0.0 and level.combos == 0, "replay clears power state")
+
+
 func check_diagnostic() -> void:
 	root.remove_child(level)
 	level.free()
@@ -278,11 +337,11 @@ func send_shell_through(at: Vector2) -> void:
 	level._update_shells(0.2)
 
 
-func tap(device: int) -> void:
+func tap(device: int, button := JOY_BUTTON_A) -> void:
 	for pressed in [true, false]:
 		var event := InputEventJoypadButton.new()
 		event.device = device
-		event.button_index = JOY_BUTTON_A
+		event.button_index = button
 		event.pressed = pressed
 		Input.parse_input_event(event)
 	Input.flush_buffered_events()

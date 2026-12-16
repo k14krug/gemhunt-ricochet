@@ -4,7 +4,7 @@ The fullscreen game starts at **Level 1** and runs through ten arenas, including
 
 ## Launch on Windows
 
-Tested with **Godot 4.7.2 Standard (Windows x86_64)**. The portable build is installed under `%LOCALAPPDATA%\Godot\4.7.2` on the test PC. For another PC, download and extract the [Windows x86_64 Standard build](https://godotengine.org/download/archive/4.7.2-stable/).
+Windows baseline: **Godot 4.7.2 Standard (Windows x86_64)**. The team-play update was checked headlessly with Godot 4.8 on Linux. The portable build is installed under `%LOCALAPPDATA%\Godot\4.7.2` on the test PC. For another PC, download and extract the [Windows x86_64 Standard build](https://godotengine.org/download/archive/4.7.2-stable/).
 
 With both controllers connected, paste this into **Windows PowerShell** to run the project directly from the current WSL checkout.
 
@@ -21,10 +21,18 @@ To practice Portal Circuit on its own, append `res://level_five.tscn` to the lau
 1. Press **A** on both pads to join as orange and blue. Move with the **left stick** and press **A** during play to spend a shield charge. Each player starts with one. The green gem gives its collector another.
 2. Gold is worth one point. After a pickup, the segmented ring marks a suggested gem for your partner and counts down your four-second teamwork window. If your partner picks up either gold gem in time, you gain **two bonus points**.
 3. In Portal Circuit and the later portal arenas, run into either cyan portal. Keep holding the stick to emerge inside the opposite edge. Use the shortcut to reach gold or leave a tank's firing lane.
-4. Avoid red tanks and their shells. The shooting tank shows an amber line before firing. A shell turns violet after bouncing off the striped wall and can disable the shooter on a return hit. The solid wall blocks runners and shells. The cyan energy wall lets runners pass and stops shells. A hit costs one shared life, then the player respawns briefly protected.
+4. Avoid red tanks and their shells. An amber line locks onto a runner before firing. Dodge after it locks to bait a bounce. From Level 5 a second tank joins in. A shell turns violet after bouncing off the striped wall and can briefly disable any tank it hits. The solid wall blocks runners and shells. The cyan energy wall lets runners pass and stops shells. A hit costs one shared life, then the player respawns briefly protected.
 5. Press **A** on either joined pad at **Level complete** to advance. Your controllers, remaining lives, and shield charges carry forward. Each arena starts with a fresh score. At **Game over** or **Run complete**, press **A** to start a fresh run at Level 1. In standalone practice, **A** replays Portal Circuit.
 
-**F11** toggles fullscreen. **Esc** exits.
+**F1** or **View/Back** on either pad pauses the arena and opens the rules. Use the same controls to resume. **F11** toggles fullscreen. **Esc** exits.
+
+## Team play
+
+- Gold drifts from Level 2. Watch for the color callout when a teammate can finish a pair.
+- From Level 6, the player who finishes a pair earns a shot. Store one each across levels. Point with the left stick and press **X** to stun a tank. The cyan shot can bounce and passes safely through your partner.
+- In Levels 8 and 10 the portals marked **SHOTS** carry projectiles as well as players.
+- Blue Slow slows enemies and hostile shots. Purple Clear removes hostile shots. White Phase lets both hunters pass through walls. Pink Vanish takes the main shooter offline. Wings combines these effects and adds a shield charge. Watch for a heart at two lives, once per run.
+- The end panel counts gold and player-shot stuns for each runner, plus shared teamwork bonuses.
 
 ## Verification
 

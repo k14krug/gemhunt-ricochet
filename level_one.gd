@@ -45,6 +45,7 @@ class Shell:
 	var position: Vector2
 	var velocity: Vector2
 	var remaining := SHOT_LIFETIME
+	var owner := -1
 	var bounced := false
 
 	func _init(start: Vector2, direction: Vector2) -> void:
@@ -67,7 +68,27 @@ var patrol_start := PATROL_START
 var patrol_end := PATROL_END
 var shooter := SHOOTER
 var sentry := Vector2.INF
-var bank_aim := Vector2.RIGHT
+var rules_open := false
+var sentry_aim := Vector2.LEFT
+var sentry_warning := 0.0
+var sentry_wait := 0.0
+var sentry_target := 1
+var sentry_off := 0.0
+var patrol_off := 0.0
+var ammo: Array[bool] = [false, false]
+var collected: Array[int] = [0, 0]
+var stuns: Array[int] = [0, 0]
+var combos := 0
+var gold_origins: Array[Vector2] = []
+var elapsed := 0.0
+var power_at := Vector2.INF
+var power := ""
+var slow_left := 0.0
+var phase_left := 0.0
+var heart_given := false
+
+const POWERS := ["", "", "Slow", "Clear", "Phase", "Vanish", "Clear", "Slow", "Phase", "Wings", "Wings"]
+const SHOT_UNLOCK := 6
 var phase := Phase.READY
 var points := 0
 var lives := STARTING_LIVES
@@ -88,7 +109,6 @@ var aim_direction := Vector2.LEFT
 var aim_time := 0.0
 var cooldown := SHOT_INTERVAL
 var disabled_time := 0.0
-var bank_next := false
 var target_slot := 0
 var shells: Array[Shell] = []
 var result_confirm_frame := -1
@@ -125,17 +145,33 @@ func _configure_arena(number: int) -> void:
 	walls.clear()
 	if number == 1:
 		walls.append(Wall.new(WALL.get_center(), Vector2(WALL.size.y, WALL.size.x), PI / 2.0, Wall.Kind.RICOCHET))
-		bank_aim = Vector2.RIGHT
 		return
 	for spec: Array in layout["walls"]:
 		walls.append(Wall.new(spec[1], Vector2(spec[2], spec[3]), spec[4], spec[0]))
-	for wall in walls:
-		if wall.kind == Wall.Kind.RICOCHET:
-			var axis := Vector2.from_angle(wall.angle)
-			var offset := clampf((shooter - wall.center).dot(axis), -wall.size.x * 0.4, wall.size.x * 0.4)
-			var target: Vector2 = layout.get("bank_target", wall.center + axis * offset)
-			bank_aim = shooter.direction_to(target)
-			break
+
+
+func _input(event: InputEvent) -> void:
+	var toggle := false
+	if event is InputEventKey:
+		toggle = event.pressed and not event.echo and event.keycode == KEY_F1
+	elif event is InputEventJoypadButton and event.pressed:
+		toggle = event.button_index == JOY_BUTTON_BACK
+		if event.button_index == JOY_BUTTON_X:
+			_fire(pads.devices.find(event.device))
+	if toggle:
+		rules_open = not rules_open
+		$ArenaView.queue_redraw()
+
+
+func _fire(slot: int) -> void:
+	if rules_open or phase != Phase.PLAYING or not both_joined() or slot < 0 or not ammo[slot]:
+		return
+	ammo[slot] = false
+	var shot := Shell.new(positions[slot], facing[slot])
+	shot.owner = slot
+	shot.velocity *= 1.4
+	shells.append(shot)
+	feedback.emit(&"shot", shot.position, slot)
 
 
 func _on_players_changed() -> void:
@@ -144,6 +180,8 @@ func _on_players_changed() -> void:
 
 
 func _on_a_pressed(slot: int) -> void:
+	if rules_open:
+		return
 	match phase:
 		Phase.COMPLETE, Phase.GAME_OVER:
 			if practice_level == 0:
@@ -176,12 +214,26 @@ func reset_round(keep_loadout := false) -> void:
 	if not keep_loadout:
 		lives = STARTING_LIVES
 		charges.assign([1, 1])
+		ammo.assign([false, false])
+		heart_given = false
+	collected.assign([0, 0])
+	stuns.assign([0, 0])
+	combos = 0
+	elapsed = 0.0
+	sentry_wait = 3.1
+	sentry_warning = 0.0
+	sentry_target = 1
+	sentry_off = 0.0
+	patrol_off = 0.0
+	slow_left = 0.0
+	phase_left = 0.0
 	positions.assign(spawn_points)
 	moving.assign([0.0, 0.0])
 	facing.assign([Vector2.UP, Vector2.UP])
 	shield_time.assign([0.0, 0.0])
 	protection.assign([0.0, 0.0])
 	gold.assign(initial_gold)
+	gold_origins.assign(initial_gold)
 	green_cooldown = 0.0
 	team_slot = -1
 	team_time = 0.0
@@ -192,14 +244,19 @@ func reset_round(keep_loadout := false) -> void:
 	aim_time = 0.0
 	cooldown = SHOT_INTERVAL
 	disabled_time = 0.0
-	bank_next = false
 	target_slot = 0
 	shells.clear()
+	power = ""
+	power_at = Vector2.INF
+	if level_number >= 2:
+		_place_power(POWERS[level_number])
 	$ArenaView.clear_feedback()
 	phase = Phase.PLAYING if both_joined() else Phase.READY
 
 
 func _physics_process(delta: float) -> void:
+	if rules_open:
+		return
 	if phase == Phase.READY:
 		_move_players(delta)
 		return
@@ -211,13 +268,14 @@ func _physics_process(delta: float) -> void:
 		team_slot = -1
 		team_hint = Vector2.INF
 	green_cooldown = maxf(0.0, green_cooldown - delta)
+	_update_powers(delta)
 	_update_tanks(delta)
 	_update_shells(delta)
 	for slot in 2:
 		if phase != Phase.PLAYING:
 			break
-		if (positions[slot].distance_to(patrol) < PLAYER_RADIUS + TANK_RADIUS
-				or positions[slot].distance_to(sentry) < PLAYER_RADIUS + TANK_RADIUS):
+		if ((patrol_off <= 0.0 and positions[slot].distance_to(patrol) < PLAYER_RADIUS + TANK_RADIUS)
+				or (sentry_off <= 0.0 and positions[slot].distance_to(sentry) < PLAYER_RADIUS + TANK_RADIUS)):
 			_hit_player(slot, &"tank")
 		elif disabled_time <= 0.0 and positions[slot].distance_to(shooter) < PLAYER_RADIUS + TANK_RADIUS:
 			_hit_player(slot, &"tank")
@@ -248,10 +306,16 @@ func _move_players(delta: float) -> void:
 
 
 func _blocks_runner(point: Vector2) -> bool:
+	if phase_left > 0.0:
+		return false
 	for wall in walls:
 		if wall.kind != Wall.Kind.ENERGY and wall.contains(point, PLAYER_RADIUS):
 			return true
 	return false
+
+
+func shell_portals() -> bool:
+	return level_number in [8, 10]
 
 
 func _try_portal(slot: int) -> void:
@@ -267,41 +331,68 @@ func _try_portal(slot: int) -> void:
 
 
 func _update_tanks(delta: float) -> void:
-	patrol.x += patrol_direction * PATROL_SPEED * delta
-	if patrol.x <= patrol_start.x or patrol.x >= patrol_end.x:
+	var step := delta * 0.55 if slow_left > 0.0 else delta
+	if sentry.is_finite():
+		if sentry_off > 0.0:
+			sentry_off = maxf(0.0, sentry_off - delta)
+		else:
+			_update_sentry(step)
+	if patrol_off > 0.0:
+		patrol_off = maxf(0.0, patrol_off - delta)
+	else:
+		patrol.x += patrol_direction * (PATROL_SPEED + 6.0 * (level_number - 1)) * step
+	if patrol_off <= 0.0 and (patrol.x <= patrol_start.x or patrol.x >= patrol_end.x):
 		patrol.x = clampf(patrol.x, patrol_start.x, patrol_end.x)
 		patrol_direction *= -1.0
 	if disabled_time > 0.0:
 		disabled_time = maxf(0.0, disabled_time - delta)
 		return
 	if aim_time > 0.0:
-		aim_time = maxf(0.0, aim_time - delta)
+		aim_time = maxf(0.0, aim_time - step)
 		if aim_time == 0.0:
 			var muzzle := shooter + aim_direction * 42.0
 			shells.append(Shell.new(muzzle, aim_direction))
 			feedback.emit(&"shot", muzzle, -1)
-			cooldown = SHOT_INTERVAL
+			cooldown = SHOT_INTERVAL - 0.065 * (level_number - 1)
 		return
-	cooldown -= delta
+	cooldown -= step
 	if cooldown > 0.0:
 		return
-	if bank_next:
-		aim_direction = bank_aim
-	else:
-		aim_direction = shooter.direction_to(positions[target_slot])
-		if aim_direction == Vector2.ZERO:
-			aim_direction = Vector2.LEFT
-		target_slot = 1 - target_slot
-	bank_next = not bank_next
+	# A runner can bait a return by dodging after the warning locks.
+	aim_direction = shooter.direction_to(positions[target_slot])
+	if aim_direction == Vector2.ZERO:
+		aim_direction = Vector2.LEFT
+	target_slot = 1 - target_slot
 	aim_time = AIM_DURATION
 	feedback.emit(&"warning", shooter, -1)
+
+
+func _update_sentry(delta: float) -> void:
+	if sentry_warning > 0.0:
+		sentry_warning = maxf(0.0, sentry_warning - delta)
+		if sentry_warning == 0.0:
+			var shot := Shell.new(sentry + sentry_aim * 42.0, sentry_aim)
+			shot.velocity *= 0.8
+			shells.append(shot)
+			feedback.emit(&"shot", sentry, -1)
+			sentry_wait = 3.0 - 0.22 * (level_number - 5)
+	else:
+		sentry_wait -= delta
+		if sentry_wait <= 0.0 and aim_time <= 0.0:
+			sentry_aim = sentry.direction_to(positions[sentry_target])
+			if sentry_aim == Vector2.ZERO:
+				sentry_aim = Vector2.LEFT
+			sentry_target = 1 - sentry_target
+			sentry_warning = AIM_DURATION
+			feedback.emit(&"warning", sentry, -1)
 
 
 func _update_shells(delta: float) -> void:
 	for index in range(shells.size() - 1, -1, -1):
 		var shell := shells[index]
 		shell.remaining -= delta
-		if shell.remaining <= 0.0 or _advance_shell(shell, delta):
+		var step := delta * 0.55 if slow_left > 0.0 and shell.owner < 0 else delta
+		if shell.remaining <= 0.0 or _advance_shell(shell, step):
 			shells.remove_at(index)
 		if phase != Phase.PLAYING:
 			break
@@ -327,6 +418,11 @@ func _advance_shell(shell: Shell, delta: float) -> bool:
 		feedback.emit(&"bounce", stop, -1)
 		if impact.z < 1.0:
 			return _advance_shell(shell, delta * (1.0 - impact.z))
+	if shell_portals() and absf(stop.y - portals[0].y) < 42.0:
+		if stop.x < 28.0 and shell.velocity.x < 0.0:
+			shell.position.x = 1252.0
+		elif stop.x > 1252.0 and shell.velocity.x > 0.0:
+			shell.position.x = 28.0
 	return not ARENA.grow(SHOT_RADIUS).has_point(shell.position)
 
 
@@ -335,7 +431,9 @@ func _shell_hit(shell: Shell, finish: Vector2) -> bool:
 		return false
 	var first := INF
 	var victim := -1
-	for slot in 2:
+	# Player shots pass through both partners.
+	var player_count := 2 if shell.owner < 0 else 0
+	for slot in player_count:
 		var radius := PLAYER_RADIUS + SHOT_RADIUS
 		if shield_time[slot] > 0.0:
 			radius += 9.0
@@ -343,19 +441,47 @@ func _shell_hit(shell: Shell, finish: Vector2) -> bool:
 		if fraction < first:
 			first = fraction
 			victim = slot
-	if shell.bounced and disabled_time <= 0.0:
-		var fraction := _contact_fraction(shell.position, finish, shooter, TANK_RADIUS + SHOT_RADIUS)
-		if fraction < first:
-			disabled_time = DISABLE_DURATION
-			aim_time = 0.0
-			cooldown = SHOT_INTERVAL
-			feedback.emit(&"disable", shooter, -1)
+	if shell.bounced or shell.owner >= 0:
+		var tank := Vector2.INF
+		for at: Vector2 in [shooter, patrol, sentry]:
+			if not at.is_finite() or _offline(at):
+				continue
+			var fraction := _contact_fraction(shell.position, finish, at, TANK_RADIUS + SHOT_RADIUS)
+			if fraction < first:
+				first = fraction
+				tank = at
+		if tank.is_finite():
+			_disable(tank, DISABLE_DURATION)
+			if shell.owner >= 0:
+				stuns[shell.owner] += 1
 			return true
 	if victim == -1:
 		return false
 	var cause: StringName = &"ricochet_hit" if shell.bounced else &"shot_hit"
 	_hit_player(victim, cause)
 	return true
+
+
+func _offline(at: Vector2) -> bool:
+	if at == shooter:
+		return disabled_time > 0.0
+	if at == sentry:
+		return sentry_off > 0.0
+	return patrol_off > 0.0
+
+
+func _disable(at: Vector2, duration: float) -> void:
+	if at == shooter:
+		disabled_time = duration
+		aim_time = 0.0
+		cooldown = SHOT_INTERVAL
+	elif at == sentry:
+		sentry_off = duration
+		sentry_warning = 0.0
+		sentry_wait = 2.0
+	else:
+		patrol_off = duration
+	feedback.emit(&"disable", at, -1)
 
 
 func _contact_fraction(from: Vector2, to: Vector2, center: Vector2, radius: float) -> float:
@@ -376,15 +502,17 @@ func _first_wall(from: Vector2, to: Vector2) -> Array:
 	return [nearest, impact]
 
 
-func warning_end(origin: Vector2) -> Vector2:
+func warning_end(origin: Vector2, direction: Vector2 = Vector2.ZERO) -> Vector2:
+	if direction == Vector2.ZERO:
+		direction = aim_direction
 	var distance := 1500.0
-	if not is_zero_approx(aim_direction.x):
-		var edge := ARENA.end.x if aim_direction.x > 0.0 else ARENA.position.x
-		distance = minf(distance, (edge - origin.x) / aim_direction.x)
-	if not is_zero_approx(aim_direction.y):
-		var edge := ARENA.end.y if aim_direction.y > 0.0 else ARENA.position.y
-		distance = minf(distance, (edge - origin.y) / aim_direction.y)
-	var end := origin + aim_direction * distance
+	if not is_zero_approx(direction.x):
+		var edge := ARENA.end.x if direction.x > 0.0 else ARENA.position.x
+		distance = minf(distance, (edge - origin.x) / direction.x)
+	if not is_zero_approx(direction.y):
+		var edge := ARENA.end.y if direction.y > 0.0 else ARENA.position.y
+		distance = minf(distance, (edge - origin.y) / direction.y)
+	var end := origin + direction * distance
 	var impact: Vector3 = _first_wall(origin, end)[1]
 	return end if is_inf(impact.z) else origin.lerp(end, impact.z)
 
@@ -397,6 +525,9 @@ func _hit_player(slot: int, cause: StringName) -> void:
 	if protection[slot] > 0.0:
 		return
 	lives -= 1
+	if lives == 2 and not heart_given:
+		_place_power("Life")
+		heart_given = power == "Life"
 	feedback.emit(cause, positions[slot], slot)
 	positions[slot] = spawn_points[slot]
 	protection[slot] = RESPAWN_PROTECTION
@@ -409,9 +540,12 @@ func _check_pickups(slot: int) -> void:
 		if positions[slot].distance_to(gold[index]) < PICKUP_RADIUS:
 			var at := gold[index]
 			gold.remove_at(index)
+			gold_origins.remove_at(index)
 			_collect_gold(slot, at)
 			if phase != Phase.PLAYING:
 				return
+	if positions[slot].distance_to(power_at) < PICKUP_RADIUS:
+		_take_power(slot)
 	if green_cooldown <= 0.0 and positions[slot].distance_to(green_home) < PICKUP_RADIUS:
 		charges[slot] += 1
 		green_cooldown = GREEN_COOLDOWN
@@ -420,10 +554,14 @@ func _check_pickups(slot: int) -> void:
 
 func _collect_gold(slot: int, at: Vector2) -> void:
 	team_hint = Vector2.INF
+	collected[slot] += 1
 	points += 1
 	feedback.emit(&"gold", at, slot)
 	if team_time > 0.0 and team_slot != slot:
 		points += TEAM_BONUS
+		combos += 1
+		if level_number >= SHOT_UNLOCK:
+			ammo[slot] = true
 		team_time = 0.0
 		team_slot = -1
 		feedback.emit(&"team", at, slot)
@@ -443,12 +581,13 @@ func _replenish_gold() -> void:
 	for spot: Vector2 in candidates:
 		if _safe_gold_spot(spot):
 			gold.append(spot)
+			gold_origins.append(spot)
 			if gold.size() == 2:
 				return
 
 
 func _safe_gold_spot(spot: Vector2) -> bool:
-	if not _has_pickup_clearance(spot):
+	if spot.distance_to(power_at) < 60.0 or not _has_pickup_clearance(spot):
 		return false
 	for player in positions:
 		if spot.distance_to(player) < 105.0:
@@ -458,10 +597,66 @@ func _safe_gold_spot(spot: Vector2) -> bool:
 			return false
 	if aim_time > 0.0 and _near_shot_lane(spot, shooter, warning_end(shooter)):
 		return false
+	if sentry_warning > 0.0 and _near_shot_lane(spot, sentry, warning_end(sentry, sentry_aim)):
+		return false
 	for shell in shells:
 		if _near_shot_lane(spot, shell.position, shell.position + shell.velocity * 0.5):
 			return false
 	return true
+
+
+func _place_power(kind: String) -> void:
+	var spots := gold_spots.duplicate()
+	spots.shuffle()
+	for spot in spots:
+		if _safe_gold_spot(spot):
+			power_at = spot
+			power = kind
+			return
+
+
+func _take_power(slot: int) -> void:
+	var wings := power == "Wings"
+	if wings or power == "Slow":
+		slow_left = 5.0
+	if wings or power == "Clear":
+		for shot in shells.duplicate():
+			if shot.owner < 0:
+				shells.erase(shot)
+	if wings or power == "Phase":
+		phase_left = 6.0
+	if wings or power == "Vanish":
+		_disable(shooter, 6.0)
+	if wings:
+		charges[slot] += 1
+	if power == "Life":
+		lives += 1
+	feedback.emit(&"power", power_at, slot)
+	power_at = Vector2.INF
+
+
+func _update_powers(delta: float) -> void:
+	elapsed += delta
+	slow_left = maxf(0.0, slow_left - delta)
+	if phase_left > 0.0:
+		phase_left = maxf(0.0, phase_left - delta)
+		if phase_left == 0.0:
+			for slot in 2:
+				if _blocks_runner(positions[slot]):
+					positions[slot] = spawn_points[slot]
+					protection[slot] = RESPAWN_PROTECTION
+	if level_number < 2:
+		return
+	# Short orbits around validated spawns keep moving gold within reach.
+	for index in gold.size():
+		var origin := gold_origins[index]
+		var angle := elapsed * (0.85 + level_number * 0.12) + origin.x
+		var destination := origin + Vector2.from_angle(angle) * 36.0
+		var next := gold[index].move_toward(destination, (38.0 + level_number * 4.0) * delta)
+		if ARENA.grow(-30.0).has_point(next) and _has_pickup_clearance(next):
+			if gold[index] == team_hint:
+				team_hint = next
+			gold[index] = next
 
 
 func _has_pickup_clearance(spot: Vector2) -> bool:
