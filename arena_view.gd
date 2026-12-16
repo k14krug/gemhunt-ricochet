@@ -12,6 +12,10 @@ const RED := Color("fb4e53")
 const AMBER := Color("ff974f")
 const BANK := Color("dc9aff")
 const CYAN := Color("3cfafa")
+const POWER_COLORS := {
+	"Slow": Color("539bff"), "Clear": BANK, "Phase": INK,
+	"Vanish": Color("ff7cba"), "Wings": GOLD, "Life": RED
+}
 const EFFECT_COLORS := {
 	&"gold": GOLD, &"team": GOLD, &"green": GREEN, &"shield": CYAN, &"block": CYAN,
 	&"shot": AMBER, &"bounce": AMBER, &"disable": BANK, &"tank": RED, &"wall_hit": AMBER,
@@ -140,39 +144,95 @@ func _draw() -> void:
 
 func _draw_power() -> void:
 	var at := level.power_at
-	var colors := {"Slow": Color("539bff"), "Clear": BANK, "Phase": INK, "Vanish": Color("ff7cba"), "Wings": GOLD, "Life": RED}
-	var color: Color = colors[level.power]
-	if level.power == "Life":
+	_draw_power_icon(at, level.power, 13.0)
+	_center(at + Vector2(0, 31), level.power.to_upper(), 13, POWER_COLORS[level.power])
+
+
+func _draw_power_icon(at: Vector2, kind: String, radius: float) -> void:
+	if kind == "Life":
 		_heart(at)
 	else:
-		_draw_gem(at, color, 13.0, false)
-		if level.power == "Wings":
+		_draw_gem(at, POWER_COLORS[kind], radius, false)
+		if kind == "Wings":
+			var scale := radius / 13.0
 			for side in [-1, 1]:
-				_poly([at + Vector2(side * 11, 0), at + Vector2(side * 28, -10), at + Vector2(side * 18, 6)], INK)
-	_center(at + Vector2(0, 31), level.power.to_upper(), 13, color)
+				_poly([at + Vector2(side * 11, 0) * scale, at + Vector2(side * 28, -10) * scale, at + Vector2(side * 18, 6) * scale], INK)
 
 
 func _draw_rules() -> void:
 	draw_rect(Level.ARENA, Color("050919df"))
-	_bevel(Rect2(230, 66, 820, 588), Color("10172e"), CYAN, Color("171f46"))
-	_center(Vector2(640, 119), "GEMHUNT    /    HOW TO PLAY", 29, GOLD)
+	_bevel(Rect2(76, 42, 1128, 636), Color("10172e"), CYAN, Color("171f46"))
+	_text(Vector2(112, 96), "How to play", 34, INK)
+	_bevel(Rect2(112, 117, 1056, 70), Color("182441"), Color("3b5276"), Color("0b1329"))
+	_draw_gem(Vector2(140, 150), GOLD, 13.0, false)
+	_text(Vector2(167, 146), "Score %d points to clear an arena" % Level.GOAL, 22, GOLD)
+	_text(Vector2(167, 172), "Collect gold and dodge tanks and their shots.", 17, INK)
+	_heart(Vector2(697, 151))
+	_text(Vector2(722, 146), "Start each run with %d lives" % Level.STARTING_LIVES, 22, RED.lightened(0.2))
+	_text(Vector2(722, 172), "A hit costs one life. In co-op, you share lives.", 17, INK)
+	draw_line(Vector2(640, 211), Vector2(640, 610), Color("324266"))
+
+	_text(Vector2(112, 224), "Controls", 22, CYAN)
+	var controls := [
+		["Left stick", "Move. Your shot goes where you face."],
+		["A", "Use a shield charge. Green gems add a charge."],
+		["X", "Fire an earned shot to stun a tank (Level %d+)." % Level.SHOT_UNLOCK],
+		["A on results", "Continue to the next arena or start a new run."]
+	]
+	for index in controls.size():
+		var y := 255 + index * 29
+		_text(Vector2(112, y), controls[index][0], 17, INK)
+		_text(Vector2(232, y), controls[index][1], 17, MUTED)
+
+	_text(Vector2(112, 403), "Gold bonus", 22, GOLD)
+	var bonus_example := "Two gems in %d seconds earn %d points" % [int(Level.TEAM_WINDOW), 2 + Level.TEAM_BONUS]
+	_text(Vector2(112, 437), bonus_example, 20, INK)
+	_text(Vector2(112, 467), "1 per gem + %d bonus. The ring shows the time left." % Level.TEAM_BONUS, 17, MUTED)
+	_text(Vector2(112, 496), "Solo", 17, INK)
+	_text(Vector2(232, 496), "Grab the next gold gem yourself.", 17, MUTED)
+	_text(Vector2(112, 524), "Co-op", 17, INK)
+	_text(Vector2(232, 524), "Your partner grabs the next gold gem.", 17, MUTED)
+	_text(Vector2(112, 563), "From Level %d, the player who finishes the pair earns a shot." % Level.SHOT_UNLOCK, 17, MUTED)
+	_text(Vector2(112, 589), "Your shots pass safely through your partner.", 17, MUTED)
+
+	_draw_rules_arena()
+	_draw_rules_powers()
+	draw_line(Vector2(112, 622), Vector2(1168, 622), Color("324266"))
+	_center(Vector2(640, 653), "F1 or View / Back to return to the game", 18, CYAN)
+
+
+func _draw_rules_arena() -> void:
+	_text(Vector2(668, 224), "Read the arena", 22, CYAN)
 	var rows := [
-		"Score 10 in each arena. You start the run with six lives.",
-		"Left stick moves. Press A to shield. Green adds a charge.",
-		"Gold is +1. Grab a second gold within 4 seconds for +2.",
-		"Collect both gems in solo or take turns in co-op.",
-		"From Level 6, finish a pair to earn a shot. Press X to fire.",
-		"Your shot travels where you face and passes through your partner.",
-		"Striped walls bounce shots. Violet rebounds can stun tanks.",
-		"Solid walls block everyone. Run through blue cover to dodge.",
-		"Cyan gates link the edges. In Levels 8 and 10 shots travel too.",
-		"Slow buys time. Clear removes enemy shots. Phase crosses walls.",
-		"Vanish stops the main shooter. Wings combines all four effects.",
-		"Grab a heart for one extra life when your team is down to two."
+		["Amber line", "A tank is about to fire. Step out of the line.", AMBER],
+		["Striped wall", "Bounces shots. Purple rebounds can stun tanks.", GOLD],
+		["Solid wall", "Blocks players and shots.", Color("aaa8ff")],
+		["Blue barrier", "Players can run through. Shots stop.", Color("85d1ff")],
+		["Cyan portal", "Run in to cross the arena. In Levels 8 and 10,", CYAN]
 	]
 	for index in rows.size():
-		_center(Vector2(640, 166 + 35 * index), rows[index], 19, INK)
-	_center(Vector2(640, 620), "F1   /   VIEW     •     BACK TO GAME", 17, CYAN)
+		var y := 255 + index * 27
+		_text(Vector2(668, y), rows[index][0], 17, rows[index][2])
+		_text(Vector2(787, y), rows[index][1], 17, MUTED)
+	_text(Vector2(787, 385), "portals marked SHOTS also carry shots.", 17, MUTED)
+
+
+func _draw_rules_powers() -> void:
+	_text(Vector2(668, 420), "Power pickups", 22, CYAN)
+	var powers := [
+		["Slow", "Slows tanks and enemy shots."],
+		["Clear", "Removes enemy shots."],
+		["Phase", "Lets players run through walls."],
+		["Vanish", "Temporarily disables the main shooter."],
+		["Wings", "Combines those four powers and adds a shield."],
+		["Life", "Adds one life. Watch for a heart at two lives."]
+	]
+	for index in powers.size():
+		var y := 449 + index * 29
+		var kind: String = powers[index][0]
+		_draw_power_icon(Vector2(681, y - 7), kind, 8.0)
+		_text(Vector2(708, y), kind, 17, INK)
+		_text(Vector2(787, y), powers[index][1], 17, MUTED)
 
 
 func _draw_rim() -> void:
