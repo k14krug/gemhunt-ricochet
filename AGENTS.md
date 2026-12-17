@@ -6,7 +6,9 @@ GemHunt: Ricochet rebuilds the original GemHunt as a polished top-down 2D arcade
 
 Keep the original loop recognizable: collect gold, dodge tanks and shots, use portals and shields, and clear a series of arenas with shared lives and a shared goal. Power gems, the teamwork bonus, and shots that ricochet back into tanks give the game its personality. Keep the controls simple, the action easy to read, and rematches quick.
 
-The planned full game is a ten-level run with a playable finale. Give arenas distinct layouts and challenges. Treat exact level layouts, difficulty curves, and effect timings as playtest decisions.
+The game is a twenty-arena run across four worlds with a playable finale: **Neon Foundry** (1-5, the original arena), **Frozen Circuit** (6-10, ice and crystal banks), **Molten Core** (11-15, lava, moving plates and vents) and **Quantum Fortress** (16-20, phase gates, shifting walls and elite tanks). Each world carries its own palette, hazard set and enemy behaviour. Clearing an arena unlocks the next; clearing the last arena of a world unlocks the next world. A title screen and arena-select screen let players replay any unlocked arena, and per-arena records are saved locally.
+
+Treat exact arena layouts, difficulty curves, and effect timings as playtest decisions. Keep world data in `arena_layouts.gd` and per-arena behaviour easy to find.
 
 ## Working with Ken
 

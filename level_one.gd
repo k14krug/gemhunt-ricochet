@@ -6,6 +6,9 @@ const LocalPads = preload("res://local_pads.gd")
 const Wall = preload("res://arena_wall.gd")
 const Layouts = preload("res://arena_layouts.gd")
 const ARENA := Rect2(8, 8, 1264, 704)
+# Frozen Circuit ice keeps momentum: accelerate slower and glide to a stop.
+const ICE_ACCEL := 900.0
+const ICE_FRICTION := 1.6
 const WALL := Rect2(1184, 204, 14, 302)
 const SPAWNS := [Vector2(251, 588), Vector2(863, 588)]
 const PATROL_START := Vector2(252, 280)
@@ -38,8 +41,13 @@ const SHOT_SPEED := 435.0
 const SHOT_RADIUS := 6.0
 const SHOT_LIFETIME := 4.5
 const DISABLE_DURATION := 4.0
+# Elite Quantum Fortress tanks patrol faster and reach the arena earlier.
+const ELITE_PATROL := 96.0
+# Molten Core eruptions and Quantum Fortress shifting walls.
+const ERUPT_WARN := 1.1
 
 enum Phase { READY, PLAYING, COMPLETE, GAME_OVER }
+enum Screen { TITLE, SELECT, RUN }
 
 class Shell:
 	var position: Vector2
@@ -53,8 +61,19 @@ class Shell:
 		velocity = direction * SHOT_SPEED
 
 
-@export_range(0, 10) var practice_level := 0
+# A linking portal pair for the Quantum Fortress formula.
+class Field:
+	var entry: Vector2
+	var exit: Vector2
+
+	func _init(a: Vector2, b: Vector2) -> void:
+		entry = a
+		exit = b
+
+
+@export var practice_level := 0
 @onready var pads: LocalPads = $LocalPads
+var float_velocity: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]
 var level_number := 1
 var level_name := "THE FIRST ARENA"
 var spawn_points: Array[Vector2] = [SPAWNS[0], SPAWNS[1]]
@@ -86,8 +105,26 @@ var power := ""
 var slow_left := 0.0
 var phase_left := 0.0
 var heart_given := false
+var clear_recorded := false
+var lava: Array[Dictionary] = []
+var eruptions: Array[Dictionary] = []
+var fields: Array[Field] = []
+var world_key := "foundry"
+var world_name := "NEON FOUNDRY"
+var world_tag := "THE ORIGINAL ARENA"
+var floor_deep := Color("1a1e47")
+var floor_shallow := Color("0c0e24")
+var floor_line := Color("3b5276")
+var floor_dot := Color("1b2b41")
+var rim_outer := Color("555787")
+var rim_inner := Color("9494c4")
+var portal_tint := Color("3cfafa")
+var ui := Screen.TITLE
+var sel_index := 0
+var sel_unlocked := 6
 
-const POWERS := ["", "", "Slow", "Clear", "Phase", "Vanish", "Clear", "Slow", "Phase", "Wings", "Wings"]
+const POWERS := ["", "", "Slow", "Clear", "Phase", "Vanish", "Clear", "Slow", "Phase", "Wings", "Wings",
+	"Clear", "Slow", "Vanish", "Phase", "Wings", "Slow", "Clear", "Phase", "Vanish", "Wings"]
 const SHOT_UNLOCK := 6
 var phase := Phase.READY
 var player_count := 2
@@ -120,12 +157,33 @@ func _ready() -> void:
 	pads.players_changed.connect(_on_players_changed)
 	feedback.connect($ArenaView.show_feedback)
 	feedback.connect($ArenaAudio.play_cue)
-	_configure_arena(maxi(1, practice_level))
-	reset_round()
+	if practice_level > 0:
+		ui = Screen.RUN
+		pads.accept_join = true
+		_configure_arena(practice_level)
+		reset_round()
+	else:
+		ui = Screen.TITLE
+		pads.accept_join = false
+		sel_unlocked = pads.max_unlocked
+		sel_index = clampi(sel_unlocked - 1, 0, Layouts.LAST_LEVEL - 1)
+		_configure_arena(clampi(sel_index + 1, 1, Layouts.LAST_LEVEL))
+		reset_round()
 
 
 func _configure_arena(number: int) -> void:
 	level_number = number
+	var world: Dictionary = Layouts.world_for(number)
+	world_key = world["key"]
+	world_name = world["name"]
+	world_tag = world["tag"]
+	floor_deep = world["floor_a"]
+	floor_shallow = world["floor_b"]
+	floor_line = world["line"]
+	floor_dot = world["dot"]
+	rim_outer = world["rim_outer"]
+	rim_inner = world["rim_inner"]
+	portal_tint = world["portal"]
 	var layout: Dictionary = Layouts.ARENAS.get(number, {})
 	level_name = layout.get("name", "THE FIRST ARENA")
 	spawn_points.assign(layout.get("spawns", SPAWNS))
@@ -143,12 +201,32 @@ func _configure_arena(number: int) -> void:
 		var y: float = layout["portal_y"]
 		portals.assign([Vector2(28, y), Vector2(1252, y)])
 		portal_exits.assign([Vector2(85, y), Vector2(1195, y)])
+	fields.clear()
+	for pair: Array in layout.get("portal_pairs", []):
+		fields.append(Field.new(pair[0], pair[1]))
+	fields.append(Field.new(Vector2.ZERO, Vector2.ZERO))
+	lava.clear()
+	for zone: Array in layout.get("lava", []):
+		lava.append({"at": zone[0], "radius": zone[1], "charge": 0.0, "warn": 0.0})
+	eruptions.clear()
+	for at: Vector2 in layout.get("eruptions", []):
+		eruptions.append({"at": at, "timer": 2.4 + lava.size() * 0.4, "warn": 0.0})
 	walls.clear()
 	if number == 1:
 		walls.append(Wall.new(WALL.get_center(), Vector2(WALL.size.y, WALL.size.x), PI / 2.0, Wall.Kind.RICOCHET))
+		$ArenaView.refresh_world_style()
 		return
 	for spec: Array in layout["walls"]:
-		walls.append(Wall.new(spec[1], Vector2(spec[2], spec[3]), spec[4], spec[0]))
+		var kind: Wall.Kind = spec[0]
+		# Crystal walls are frozen ricochet surfaces: durable flat reflections.
+		if kind == Wall.Kind.CRYSTAL:
+			kind = Wall.Kind.RICOCHET
+		var wall := Wall.new(spec[1], Vector2(spec[2], spec[3]), spec[4], kind)
+		if spec.size() > 5 and spec[5] is Dictionary:
+			for key in spec[5]:
+				wall.set_meta(key, spec[5][key])
+		walls.append(wall)
+	$ArenaView.refresh_world_style()
 
 
 func _input(event: InputEvent) -> void:
@@ -156,10 +234,26 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		toggle = event.pressed and not event.echo and event.keycode == KEY_F1
 	elif event is InputEventJoypadButton and event.pressed:
+		# The title and level-select screens own pad joining, so new pads can
+		# fill a slot before the run begins.
+		if ui != Screen.RUN:
+			if event.button_index == JOY_BUTTON_A:
+				_ui_a(event.device)
+			elif ui == Screen.SELECT and event.button_index in [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT]:
+				_move_selection(-1 if event.button_index == JOY_BUTTON_DPAD_LEFT else 1)
+			return
 		var slot := pads.devices.find(event.device)
 		match event.button_index:
 			JOY_BUTTON_BACK:
-				toggle = player_count == 2 or slot >= 0
+				if phase in [Phase.COMPLETE, Phase.GAME_OVER] and not rules_open and (player_count == 2 or slot >= 0):
+					# Back from a result returns to the arena list for a replay.
+					rules_open = false
+					ui = Screen.SELECT
+					sel_unlocked = pads.max_unlocked
+					sel_index = clampi(level_number - 1, 0, sel_unlocked - 1)
+					$ArenaView.queue_redraw()
+				else:
+					toggle = player_count == 2 or slot >= 0
 			JOY_BUTTON_START:
 				if phase == Phase.READY and not rules_open and slot == 0:
 					player_count = 1
@@ -171,6 +265,43 @@ func _input(event: InputEvent) -> void:
 	if toggle:
 		rules_open = not rules_open
 		$ArenaView.queue_redraw()
+
+
+func _ui_a(device: int) -> void:
+	var slot := pads.devices.find(device)
+	if slot == -1:
+		var free := pads.devices.find(-1)
+		if free == -1:
+			return
+		pads.devices[free] = device
+		pads.players_changed.emit()
+		return
+	if ui == Screen.TITLE:
+		ui = Screen.SELECT
+		sel_unlocked = pads.max_unlocked
+		sel_index = clampi(sel_unlocked - 1, 0, Layouts.LAST_LEVEL - 1)
+		return
+	if not pads.is_unlocked(sel_index + 1):
+		return
+	_finish_pad_join()
+	rules_open = false
+	ui = Screen.RUN
+	_configure_arena(sel_index + 1)
+	reset_round()
+	phase = Phase.PLAYING
+
+
+func _move_selection(step: int) -> void:
+	sel_index = clampi(sel_index + step, 0, sel_unlocked - 1)
+
+
+func _finish_pad_join() -> void:
+	if pads.joined(1):
+		player_count = 2
+	else:
+		player_count = 1
+		pads.player_limit = 1
+	pads.accept_join = true
 
 
 func _fire(slot: int) -> void:
@@ -185,12 +316,14 @@ func _fire(slot: int) -> void:
 
 
 func _on_players_changed() -> void:
+	if ui != Screen.RUN:
+		return
 	if phase == Phase.READY and controllers_ready():
 		phase = Phase.PLAYING
 
 
 func _on_a_pressed(slot: int) -> void:
-	if rules_open:
+	if ui != Screen.RUN or rules_open:
 		return
 	match phase:
 		Phase.COMPLETE, Phase.GAME_OVER:
@@ -209,6 +342,15 @@ func _on_a_pressed(slot: int) -> void:
 				charges[slot] -= 1
 				shield_time[slot] = SHIELD_DURATION
 				feedback.emit(&"shield", positions[slot], slot)
+
+
+func round_record() -> Dictionary:
+	return {
+		"points": points,
+		"combos": combos,
+		"lives": lives,
+		"stuns": stuns[0] + stuns[1],
+	}
 
 
 func controllers_ready() -> bool:
@@ -239,6 +381,7 @@ func reset_round(keep_loadout := false) -> void:
 	phase_left = 0.0
 	positions.assign(spawn_points)
 	moving.assign([0.0, 0.0])
+	float_velocity.assign([Vector2.ZERO, Vector2.ZERO])
 	facing.assign([Vector2.UP, Vector2.UP])
 	shield_time.assign([0.0, 0.0])
 	protection.assign([0.0, 0.0])
@@ -248,6 +391,7 @@ func reset_round(keep_loadout := false) -> void:
 	team_slot = -1
 	team_time = 0.0
 	team_hint = Vector2.INF
+	clear_recorded = false
 	patrol = patrol_start
 	patrol_direction = 1.0
 	aim_direction = Vector2.LEFT
@@ -256,6 +400,14 @@ func reset_round(keep_loadout := false) -> void:
 	disabled_time = 0.0
 	target_slot = 0
 	shells.clear()
+	for wall in walls:
+		wall.relax()
+	for zone in lava:
+		zone["charge"] = 0.0
+		zone["warn"] = 0.0
+	for vent in eruptions:
+		vent["timer"] = 2.4 + lava.size() * 0.4
+		vent["warn"] = 0.0
 	power = ""
 	power_at = Vector2.INF
 	if level_number >= 2:
@@ -266,7 +418,7 @@ func reset_round(keep_loadout := false) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if rules_open:
+	if ui != Screen.RUN or rules_open:
 		return
 	if phase == Phase.READY:
 		_move_players(delta)
@@ -274,6 +426,7 @@ func _physics_process(delta: float) -> void:
 	if phase != Phase.PLAYING or not controllers_ready():
 		return
 	_move_players(delta)
+	_update_world(delta)
 	team_time = maxf(0.0, team_time - delta)
 	if team_time == 0.0:
 		team_slot = -1
@@ -304,16 +457,70 @@ func _move_players(delta: float) -> void:
 		moving[slot] = movement.length()
 		if movement != Vector2.ZERO:
 			facing[slot] = movement.normalized()
+		if world_key == "frozen":
+			# Slippery ice glides toward the requested direction instead of snapping.
+			float_velocity[slot] = float_velocity[slot].move_toward(movement * MOVE_SPEED, ICE_ACCEL * delta)
+		elif movement == Vector2.ZERO:
+			float_velocity[slot] = float_velocity[slot].move_toward(Vector2.ZERO, MOVE_SPEED * ICE_FRICTION * delta)
+		else:
+			float_velocity[slot] = Vector2.ZERO
+		var velocity := movement * MOVE_SPEED if movement != Vector2.ZERO and world_key != "frozen" else float_velocity[slot]
+		if velocity != Vector2.ZERO:
 			var from := positions[slot]
-			var to := (from + movement * MOVE_SPEED * delta).clamp(bounds.position, bounds.end)
+			var to := (from + velocity * delta).clamp(bounds.position, bounds.end)
 			if _blocks_runner(Vector2(to.x, from.y)):
 				to.x = from.x
 			if _blocks_runner(to):
 				to.y = from.y
 			positions[slot] = to
 			_try_portal(slot)
+			_try_field(slot)
 		shield_time[slot] = maxf(0.0, shield_time[slot] - delta)
 		protection[slot] = maxf(0.0, protection[slot] - delta)
+		for zone in lava:
+			if positions[slot].distance_to(zone["at"]) < zone["radius"]:
+				_hit_player(slot, &"lava")
+				break
+
+
+func _update_world(delta: float) -> void:
+	for wall in walls:
+		var move: Vector2 = wall.get_meta("move", Vector2.ZERO)
+		var shift: float = wall.get_meta("shift", 0.0)
+		var speed: float = wall.get_meta("speed", 1.0)
+		var phase: float = wall.get_meta("phase", 0.0)
+		if move != Vector2.ZERO:
+			wall.center = wall.home + move * 0.5 * (1.0 - cos(elapsed * speed + phase))
+			wall.present = true
+		elif shift > 0.0:
+			wall.center = wall.home
+			wall.present = fposmod(elapsed + phase, shift) < shift * 0.62
+	if world_key != "molten":
+		return
+	for zone in lava:
+		if zone["warn"] > 0.0:
+			zone["warn"] = maxf(0.0, zone["warn"] - delta)
+			if zone["warn"] == 0.0:
+				zone["charge"] = 6.5 + 0.5 * lava.size()
+				feedback.emit(&"erupt", zone["at"], -1)
+		elif zone["charge"] > 0.0:
+			zone["charge"] = maxf(0.0, zone["charge"] - delta)
+			if zone["charge"] == 0.0:
+				zone["warn"] = ERUPT_WARN
+	for vent in eruptions:
+		if vent["warn"] > 0.0:
+			vent["warn"] = maxf(0.0, vent["warn"] - delta)
+			if vent["warn"] == 0.0:
+				feedback.emit(&"erupt", vent["at"], -1)
+				for slot in player_count:
+					if phase == Phase.PLAYING and positions[slot].distance_to(vent["at"]) < 40.0:
+						_hit_player(slot, &"erupt")
+				vent["timer"] = maxf(1.1, 2.7 - 0.1 * level_number)
+		else:
+			vent["timer"] = maxf(0.0, vent["timer"] - delta)
+			if vent["timer"] == 0.0:
+				vent["warn"] = ERUPT_WARN
+				feedback.emit(&"warn_erupt", vent["at"], -1)
 
 
 func _blocks_runner(point: Vector2) -> bool:
@@ -326,7 +533,18 @@ func _blocks_runner(point: Vector2) -> bool:
 
 
 func shell_portals() -> bool:
-	return level_number in [8, 10]
+	return not portals.is_empty()
+
+
+# Quantum Fortress fields always link to their partner, no matter the approach side.
+func _try_field(slot: int) -> void:
+	for field in fields:
+		if field.exit == Vector2.ZERO:
+			continue
+		if positions[slot].distance_to(field.entry) < 22.0:
+			positions[slot] = field.exit
+			feedback.emit(&"portal", field.exit, slot)
+			return
 
 
 func _try_portal(slot: int) -> void:
@@ -351,10 +569,18 @@ func _update_tanks(delta: float) -> void:
 	if patrol_off > 0.0:
 		patrol_off = maxf(0.0, patrol_off - delta)
 	else:
-		patrol.x += patrol_direction * (PATROL_SPEED + 6.0 * (level_number - 1)) * step
-	if patrol_off <= 0.0 and (patrol.x <= patrol_start.x or patrol.x >= patrol_end.x):
-		patrol.x = clampf(patrol.x, patrol_start.x, patrol_end.x)
-		patrol_direction *= -1.0
+		var patrol_speed := ELITE_PATROL + 6.0 * (level_number - 1) if world_key == "quantum" else PATROL_SPEED + 6.0 * (level_number - 1)
+		var axis := patrol_start.direction_to(patrol_end)
+		var span := maxf(1.0, patrol_start.distance_to(patrol_end))
+		var travelled := patrol_start.distance_to(patrol) + patrol_direction * patrol_speed * step
+		if travelled >= span:
+			patrol = patrol_end
+			patrol_direction = -1.0
+		elif travelled <= 0.0:
+			patrol = patrol_start
+			patrol_direction = 1.0
+		else:
+			patrol = patrol_start + axis * travelled
 	if disabled_time > 0.0:
 		disabled_time = maxf(0.0, disabled_time - delta)
 		return
@@ -362,9 +588,16 @@ func _update_tanks(delta: float) -> void:
 		aim_time = maxf(0.0, aim_time - step)
 		if aim_time == 0.0:
 			var muzzle := shooter + aim_direction * 42.0
-			shells.append(Shell.new(muzzle, aim_direction))
+			# Elite Quantum Fortress shooters fire a three-round spread.
+			var spread := 3 if world_key == "quantum" else 1
+			for round in spread:
+				var angle := (round - (spread - 1) * 0.5) * 0.22
+				shells.append(Shell.new(muzzle, aim_direction.rotated(angle)))
 			feedback.emit(&"shot", muzzle, -1)
-			cooldown = SHOT_INTERVAL - 0.065 * (level_number - 1)
+			var interval := SHOT_INTERVAL - 0.065 * (level_number - 1)
+			if world_key == "quantum":
+				interval -= 0.25
+			cooldown = maxf(1.0, interval)
 		return
 	cooldown -= step
 	if cooldown > 0.0:
@@ -386,7 +619,7 @@ func _update_sentry(delta: float) -> void:
 			shot.velocity *= 0.8
 			shells.append(shot)
 			feedback.emit(&"shot", sentry, -1)
-			sentry_wait = 3.0 - 0.22 * (level_number - 5)
+			sentry_wait = maxf(0.9, 3.0 - 0.22 * (level_number - 5))
 	else:
 		sentry_wait -= delta
 		if sentry_wait <= 0.0 and aim_time <= 0.0:
@@ -581,7 +814,20 @@ func _collect_gold(slot: int, at: Vector2) -> void:
 		team_time = TEAM_WINDOW
 	if points >= GOAL:
 		phase = Phase.COMPLETE
+		_record_clear_now()
 		feedback.emit(&"win", at, slot)
+
+
+# Saves the clear the moment it happens so records and unlocks survive a quit.
+func _record_clear_now() -> void:
+	if clear_recorded or practice_level != 0:
+		return
+	clear_recorded = true
+	var reached := pads.record_clear(level_number, round_record())
+	sel_unlocked = pads.max_unlocked
+	sel_index = clampi(level_number, 0, sel_unlocked - 1)
+	if reached:
+		feedback.emit(&"unlock", positions[0], 0)
 
 
 func _replenish_gold() -> void:
@@ -605,6 +851,12 @@ func _safe_gold_spot(spot: Vector2) -> bool:
 			return false
 	for gem in gold:
 		if spot.distance_to(gem) < 110.0:
+			return false
+	for zone in lava:
+		if spot.distance_to(zone["at"]) < zone["radius"] + PICKUP_RADIUS + 8.0:
+			return false
+	for vent in eruptions:
+		if spot.distance_to(vent["at"]) < 70.0:
 			return false
 	if aim_time > 0.0 and _near_shot_lane(spot, shooter, warning_end(shooter)):
 		return false

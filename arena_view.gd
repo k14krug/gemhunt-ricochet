@@ -4,6 +4,13 @@ const Level = preload("res://level_one.gd")
 const Pads = preload("res://local_pads.gd")
 const Wall = preload("res://arena_wall.gd")
 const FLOOR = preload("res://arena_floor.gdshader")
+const Layouts = preload("res://arena_layouts.gd")
+const WORLD_TAGS := {
+	"foundry": "Boards, banks and tank fire",
+	"frozen": "Ice slides. Crystal walls.",
+	"molten": "Lava, moving plates, eruptions.",
+	"quantum": "Linked portals. Walls phase out.",
+}
 const INK := Color("f1f5ff")
 const MUTED := Color("a3b0d0")
 const GOLD := Color("ffca42")
@@ -12,6 +19,10 @@ const RED := Color("fb4e53")
 const AMBER := Color("ff974f")
 const BANK := Color("dc9aff")
 const CYAN := Color("3cfafa")
+const LAVA := Color("ff6a2b")
+const WARN := Color("ff2d1b")
+const FROST := Color("cfefff")
+const QUANTA := Color("d68cff")
 const POWER_COLORS := {
 	"Slow": Color("539bff"), "Clear": BANK, "Phase": INK,
 	"Vanish": Color("ff7cba"), "Wings": GOLD, "Life": RED
@@ -19,11 +30,13 @@ const POWER_COLORS := {
 const EFFECT_COLORS := {
 	&"gold": GOLD, &"team": GOLD, &"green": GREEN, &"shield": CYAN, &"block": CYAN,
 	&"shot": AMBER, &"bounce": AMBER, &"disable": BANK, &"tank": RED, &"wall_hit": AMBER,
-	&"shot_hit": RED, &"ricochet_hit": BANK, &"portal": CYAN, &"portal_out": CYAN
+	&"shot_hit": RED, &"ricochet_hit": BANK, &"portal": CYAN, &"portal_out": CYAN,
+	&"lava": LAVA, &"erupt": WARN, &"warn_erupt": AMBER, &"unlock": GOLD
 }
 const STATUS_TEXT := {
 	&"block": "shield blocked a shot", &"tank": "hit by tank",
-	&"shot_hit": "hit by a shell", &"ricochet_hit": "hit by a ricochet"
+	&"shot_hit": "hit by a shell", &"ricochet_hit": "hit by a ricochet",
+	&"lava": "fell in the lava", &"erupt": "caught by an eruption"
 }
 
 class Burst:
@@ -37,6 +50,7 @@ class Burst:
 
 
 @onready var level: Level = get_parent()
+var floor_material: ShaderMaterial
 var bursts: Array[Burst] = []
 var status := ""
 var status_color := INK
@@ -44,6 +58,7 @@ var status_time := 0.0
 var motion_time := 0.0
 var stride: Array[float] = [0.0, 0.0]
 var turret_angles: Array[float] = [PI / 2, PI, PI]
+var title_air := 0.0
 
 
 func _ready() -> void:
@@ -54,14 +69,31 @@ func _ready() -> void:
 	floor_panel.z_index = -1
 	var surface := ShaderMaterial.new()
 	surface.shader = FLOOR
+	floor_material = surface
+	refresh_world_style()
 	floor_panel.material = surface
 	add_child(floor_panel)
+
+
+# Repaints the floor whenever the arena switches worlds.
+func refresh_world_style() -> void:
+	if floor_material == null:
+		return
+	floor_material.set_shader_parameter("deep", level.floor_deep)
+	floor_material.set_shader_parameter("shallow", level.floor_shallow)
+	floor_material.set_shader_parameter("grid", level.floor_line)
+	floor_material.set_shader_parameter("speck", level.floor_dot)
+	queue_redraw()
 
 
 func _process(delta: float) -> void:
 	if level.rules_open:
 		return
 	motion_time += delta
+	if level.ui != Level.Screen.RUN:
+		title_air += delta
+		queue_redraw()
+		return
 	status_time = maxf(0.0, status_time - delta)
 	for index in range(bursts.size() - 1, -1, -1):
 		bursts[index].remaining -= delta
@@ -112,12 +144,25 @@ func clear_feedback() -> void:
 
 func _draw() -> void:
 	_draw_rim()
+	if level.ui == Level.Screen.TITLE:
+		_draw_title()
+		return
+	if level.ui == Level.Screen.SELECT:
+		_draw_select()
+		return
+	for field in level.fields:
+		if field.exit != Vector2.ZERO:
+			_draw_field(field)
 	for at in level.portals:
 		_draw_portal(at, at.x < 640.0)
+	if level.world_key == "molten":
+		_draw_lava()
 	for wall in level.walls:
 		_draw_wall(wall)
 	if level.phase != Level.Phase.READY:
 		_draw_hazards()
+		if level.world_key == "molten":
+			_draw_eruptions()
 		for at in level.gold:
 			_draw_gem(at, GOLD, 13.0, false)
 		if level.green_cooldown <= 0.0:
@@ -176,7 +221,7 @@ func _draw_rules() -> void:
 	var controls := [
 		["Left stick", "Move. Your shot goes where you face."],
 		["A", "Use a shield charge. Green gems add a charge."],
-		["X", "Fire an earned shot to stun a tank (Level %d+)." % Level.SHOT_UNLOCK],
+		["X", "Fire an earned shot to stun a tank (Arena 6+)."],
 		["A on results", "Continue to the next arena or start a new run."]
 	]
 	for index in controls.size():
@@ -192,7 +237,7 @@ func _draw_rules() -> void:
 	_text(Vector2(232, 496), "Grab the next gold gem yourself.", 17, MUTED)
 	_text(Vector2(112, 524), "Co-op", 17, INK)
 	_text(Vector2(232, 524), "Your partner grabs the next gold gem.", 17, MUTED)
-	_text(Vector2(112, 563), "From Level %d, the player who finishes the pair earns a shot." % Level.SHOT_UNLOCK, 17, MUTED)
+	_text(Vector2(112, 563), "From Arena %d, the player who finishes the pair earns a shot." % Level.SHOT_UNLOCK, 17, MUTED)
 	_text(Vector2(112, 589), "Your shots pass safely through your partner.", 17, MUTED)
 
 	_draw_rules_arena()
@@ -206,19 +251,28 @@ func _draw_rules_arena() -> void:
 	var rows := [
 		["Amber line", "A tank is about to fire. Step out of the line.", AMBER],
 		["Striped wall", "Bounces shots. Purple rebounds can stun tanks.", GOLD],
-		["Solid wall", "Blocks players and shots.", Color("aaa8ff")],
-		["Blue barrier", "Players can run through. Shots stop.", Color("85d1ff")],
-		["Cyan portal", "Run in to cross the arena. In Levels 8 and 10,", CYAN]
+		["Solid wall", "Blocks players and shots.", world_wall_color(false)],
+		["Blue barrier", "Players can run through. Shots stop.", world_wall_color(true)],
+		["Cyan portal", "Run in to cross the arena. Shots travel too,", CYAN]
 	]
 	for index in rows.size():
 		var y := 255 + index * 27
 		_text(Vector2(668, y), rows[index][0], 17, rows[index][2])
 		_text(Vector2(787, y), rows[index][1], 17, MUTED)
-	_text(Vector2(787, 385), "portals marked SHOTS also carry shots.", 17, MUTED)
+	_text(Vector2(787, 385), "in every arena from here on.", 17, MUTED)
+	var world_notes := {
+		"frozen": ["Crystal bank", "Flat frozen ricochet. Ice makes runners glide.", FROST],
+		"molten": ["Lava and vents", "Open pools bite. Telegraphed vents erupt.", LAVA],
+		"quantum": ["Linked field", "A phase gate links straight to its partner ring.", QUANTA],
+	}
+	if world_notes.has(level.world_key):
+		var note: Array = world_notes[level.world_key]
+		_text(Vector2(668, 414), note[0], 16, note[2])
+		_text(Vector2(787, 414), note[1], 16, MUTED)
 
 
 func _draw_rules_powers() -> void:
-	_text(Vector2(668, 420), "Power pickups", 22, CYAN)
+	_text(Vector2(668, 440), "Power pickups", 22, CYAN)
 	var powers := [
 		["Slow", "Slows tanks and enemy shots."],
 		["Clear", "Removes enemy shots."],
@@ -228,7 +282,7 @@ func _draw_rules_powers() -> void:
 		["Life", "Adds one life. Watch for a heart at two lives."]
 	]
 	for index in powers.size():
-		var y := 449 + index * 29
+		var y := 468 + index * 28
 		var kind: String = powers[index][0]
 		_draw_power_icon(Vector2(681, y - 7), kind, 8.0)
 		_text(Vector2(708, y), kind, 17, INK)
@@ -237,10 +291,10 @@ func _draw_rules_powers() -> void:
 
 func _draw_rim() -> void:
 	var rim := Level.ARENA
-	draw_rect(rim.grow(4.0), Color("0a0a1b"), false, 8.0)
-	draw_rect(rim.grow(2.0), Color("555787"), false, 4.0)
-	draw_rect(rim, Color("9494c4"), false, 1.0)
-	draw_rect(rim.grow(-2.0), Color("333262"), false, 1.0)
+	draw_rect(rim.grow(4.0), level.rim_outer.darkened(0.62), false, 8.0)
+	draw_rect(rim.grow(2.0), level.rim_outer, false, 4.0)
+	draw_rect(rim, level.rim_inner, false, 1.0)
+	draw_rect(rim.grow(-2.0), level.rim_outer.darkened(0.32), false, 1.0)
 	for x in [198, 425, 644, 855, 1087]:
 		for y in [5, 715]:
 			var at := Vector2(x, y)
@@ -252,12 +306,100 @@ func _draw_rim() -> void:
 			draw_line(at - Vector2(0, 12), at + Vector2(0, 12), Color(AMBER, 0.3), 7.0, true)
 			draw_line(at - Vector2(0, 8), at + Vector2(0, 8), AMBER, 2.0, true)
 	for corner in [Vector2(8, 8), Vector2(1272, 8), Vector2(8, 712), Vector2(1272, 712)]:
-		draw_circle(corner, 7.0, Color("373956"), true, -1.0, true)
-		draw_circle(corner, 5.0, Color("9b91b9"), false, 1.0, true)
+		draw_circle(corner, 7.0, level.rim_outer.darkened(0.34), true, -1.0, true)
+		draw_circle(corner, 5.0, level.rim_inner.darkened(0.18), false, 1.0, true)
 		draw_line(corner + Vector2(-2, 2), corner + Vector2(2, -2), GOLD, 1.0, true)
 
 
+func _draw_title() -> void:
+	var accent: Color = level.portal_tint
+	_glow(Vector2(640, 250), accent, 96.0)
+	_center(Vector2(640, 238), "GEMHUNT", 96, INK)
+	_center(Vector2(640, 312), "RICOCHET", 66, accent)
+	_center(Vector2(640, 360), "Four worlds. Twenty arenas. One or two hunters.", 24, MUTED)
+	var live: int = level.pads.devices.size()
+	var left: PackedStringArray = []
+	for slot in 2:
+		if level.pads.joined(slot):
+			left.append("%s  READY" % Pads.PLAYER_NAMES[slot].to_upper())
+	var join_line := "Press A on a pad to join the hunt"
+	if not left.is_empty():
+		join_line = "  ".join(left)
+	_center(Vector2(640, 420), join_line, 20, CYAN)
+	_center(Vector2(640, 466), "Press A again to open the arena list", 24, GOLD)
+	_center(Vector2(640, 512), "A second controller can join before you start", 17, MUTED)
+	var world_y := 566.0
+	var cursor := 52.0
+	for index in 4:
+		var info: Dictionary = Layouts.WORLDS[index]
+		var first := index * 5 + 1
+		var unlocked := level.pads.max_unlocked >= first
+		var tint: Color = info["accent"] if unlocked else Color("3a3f63")
+		_bevel(Rect2(cursor, world_y - 26, 292, 52), Color("101830") if unlocked else Color("0b0f22"), tint, Color("08091d"))
+		_center(Vector2(cursor + 146, world_y - 4), info["name"], 19, tint)
+		_center(Vector2(cursor + 146, world_y + 15), "Arenas %d-%d" % [first, first + 4], 14, MUTED)
+		cursor += 300.0
+	for slot in level.player_count:
+		if level.pads.joined(slot):
+			var runner := _idle_runner(slot)
+			_draw_runner_mark(runner, Pads.PLAYER_COLORS[slot], level.facing[slot])
+	if live == 0:
+		_center(Vector2(640, 636), "No controller yet. Press A on a pad.", 16, MUTED)
+	_center(Vector2(640, 692), "F11 fullscreen    ESC exits", 14, MUTED)
+
+
+func _idle_runner(slot: int) -> Vector2:
+	var angle := title_air * 0.6 + slot * PI
+	return Vector2(640, 132) + Vector2(cos(angle) * 150.0, sin(angle * 1.3) * 26.0)
+
+
+func _draw_runner_mark(at: Vector2, tint: Color, aim: Vector2) -> void:
+	var facing := aim.normalized() if aim != Vector2.ZERO else Vector2.DOWN
+	_glow(at, tint, 24)
+	draw_set_transform(at + Vector2(3, 7), 0.0, Vector2(1.0, 0.4))
+	draw_circle(Vector2.ZERO, 18, Color("080817a0"), true, -1.0, true)
+	draw_set_transform(Vector2.ZERO)
+	draw_circle(at, 15.0, tint, true, -1.0, true)
+	draw_circle(at + facing * 6.0 - Vector2(0, 12), 6.0, Color("130e28"), true, -1.0, true)
+	draw_circle(at + facing * 6.0 - Vector2(0, 12), 4.8, tint, true, -1.0, true)
+	draw_line(at + facing * 9.0, at + facing * 24.0, tint.lightened(0.5), 2.6, true)
+
+
+func _draw_select() -> void:
+	var accent: Color = level.portal_tint
+	_center(Vector2(640, 58), "SELECT ARENA", 34, accent)
+	_center(Vector2(640, 88), "Clear the previous world to unlock the next", 16, MUTED)
+	var top := 122.0
+	for index in 4:
+		var info: Dictionary = Layouts.WORLDS[index]
+		var first := index * 5 + 1
+		var unlocked := level.pads.max_unlocked >= first
+		var tint: Color = info["accent"] if unlocked else Color("383d5e")
+		_bevel(Rect2(52, top + index * 122, 1176, 100), Color("0d1126") if unlocked else Color("090b1a"), tint, Color("08091d"))
+		_text(Vector2(78, top + index * 122 + 32), info["name"], 23, tint)
+		_text(Vector2(78, top + index * 122 + 56), WORLD_TAGS[info["key"]], 15, MUTED)
+		_text(Vector2(78, top + index * 122 + 78), "Arenas %d-%d" % [first, first + 4], 14, MUTED)
+		if not unlocked:
+			_text(Vector2(78, top + index * 122 + 96), "LOCKED", 13, Color("6a6f96"))
+		for column in 5:
+			var number := first + column
+			var tile := Rect2(560 + column * 130, top + index * 122 + 18, 122, 64)
+			var available := level.pads.is_unlocked(number)
+			var chosen := number == level.sel_index + 1
+			var border: Color = GOLD if chosen else (tint if available else Color("2b2f4c"))
+			_bevel(tile, Color("16203f") if available else Color("0b0e20"), border, Color("07091a"))
+			_center(tile.get_center() - Vector2(0, 8), "ARENA %d" % number, 16, INK if available else MUTED)
+			var record := level.pads.record_for(number)
+			var label := "LOCKED"
+			if available:
+				label = ("BEST %d" % int(record["best_points"])) if record.has("best_points") else "READY"
+			_center(tile.get_center() + Vector2(0, 16), label, 13, GOLD if available and chosen else MUTED)
+	_center(Vector2(640, 636), "Left / right or D-pad to change arena    A to play", 17, MUTED)
+	_center(Vector2(640, 664), "Clear an arena to unlock the next one", 14, MUTED)
+
+
 func _draw_portal(at: Vector2, left_side: bool) -> void:
+	var tint: Color = level.portal_tint
 	var center := at + Vector2(6.0 if left_side else -6.0, 0.0)
 	if level.shell_portals():
 		draw_circle(center, 36.0, BANK, false, 3.0, true)
@@ -265,48 +407,123 @@ func _draw_portal(at: Vector2, left_side: bool) -> void:
 	var pulse := 0.85 + 0.15 * sin(motion_time * 4.0)
 	draw_set_transform(center, 0.0, Vector2(0.46, 1.0))
 	for edge in range(8):
-		draw_circle(Vector2.ZERO, 49.0 + edge * 3.2, Color(CYAN, 0.027), true, -1.0, true)
-	draw_circle(Vector2.ZERO, 49.0, Color("043642"), true, -1.0, true)
-	draw_circle(Vector2.ZERO, 38.0, Color("072133"), true, -1.0, true)
+		draw_circle(Vector2.ZERO, 49.0 + edge * 3.2, Color(tint, 0.027), true, -1.0, true)
+	draw_circle(Vector2.ZERO, 49.0, tint.darkened(0.78), true, -1.0, true)
+	draw_circle(Vector2.ZERO, 38.0, tint.darkened(0.84), true, -1.0, true)
 	for band in 4:
 		var radius := 21.0 + fposmod(motion_time * 18.0 + band * 8.0, 31.0)
-		draw_circle(Vector2.ZERO, radius, Color(CYAN, 0.20 + band * 0.09), false, 1.9, true)
-	draw_circle(Vector2.ZERO, 46.0, Color(CYAN, 0.35 * pulse), false, 8.0, true)
-	draw_circle(Vector2.ZERO, 44.0, CYAN, false, 3.0, true)
-	draw_circle(Vector2.ZERO, 41.0, Color("c3ffff"), false, 1.4, true)
+		draw_circle(Vector2.ZERO, radius, Color(tint, 0.20 + band * 0.09), false, 1.9, true)
+	draw_circle(Vector2.ZERO, 46.0, Color(tint, 0.35 * pulse), false, 8.0, true)
+	draw_circle(Vector2.ZERO, 44.0, tint, false, 3.0, true)
+	draw_circle(Vector2.ZERO, 41.0, tint.lightened(0.7), false, 1.4, true)
 	var back := PI if left_side else 0.0
-	draw_arc(Vector2.ZERO, 56.0, back - 1.1, back + 1.1, 28, Color("555479"), 17.0, true)
-	draw_arc(Vector2.ZERO, 59.0, back - 1.1, back + 1.1, 28, Color("8e90b2"), 4.0, true)
+	draw_arc(Vector2.ZERO, 56.0, back - 1.1, back + 1.1, 28, tint.darkened(0.7), 17.0, true)
+	draw_arc(Vector2.ZERO, 59.0, back - 1.1, back + 1.1, 28, tint.darkened(0.42), 4.0, true)
 	for socket in [-1.0, 1.0]:
 		var fixture := Vector2.from_angle(back + 1.04 * socket) * 57.0
-		draw_circle(fixture, 10.0, Color("aeb4d1"), true, -1.0, true)
-		draw_circle(fixture, 6.0, Color("4b507a"), true, -1.0, true)
-		draw_circle(fixture, 3.5, CYAN, true, -1.0, true)
+		draw_circle(fixture, 10.0, tint.lightened(0.4), true, -1.0, true)
+		draw_circle(fixture, 6.0, tint.darkened(0.7), true, -1.0, true)
+		draw_circle(fixture, 3.5, tint, true, -1.0, true)
 	draw_set_transform(Vector2.ZERO)
+
+
+# Quantum Fortress fields: a linked pair of glowing rings you can run between.
+func _draw_field(field: Level.Field) -> void:
+	var tint: Color = level.portal_tint
+	var pulse := 0.8 + 0.2 * sin(motion_time * 3.0)
+	for node in [field.entry, field.exit]:
+		_glow(node, tint, 46.0)
+		draw_circle(node, 30.0, tint.darkened(0.84), true, -1.0, true)
+		for ring in 3:
+			var radius := 18.0 + fposmod(motion_time * 26.0 + ring * 8.0, 26.0)
+			draw_arc(node, radius, 0.0, TAU, 26, Color(tint, 0.34 * pulse), 2.2, true)
+		draw_circle(node, 30.0, tint, false, 3.0, true)
+		draw_arc(node, 34.0, motion_time, motion_time + 1.4, 22, tint.lightened(0.5), 3.0, true)
+		draw_arc(node, 34.0, motion_time + PI, motion_time + PI + 1.4, 22, tint.lightened(0.5), 3.0, true)
+	draw_dashed_line(field.entry, field.exit, Color(tint, 0.12), 1.4, 16.0, false, true)
+
+
+# Molten Core lava pools: warning rim, then open and molten.
+func _draw_lava() -> void:
+	for zone in level.lava:
+		var at: Vector2 = zone["at"]
+		var radius: float = zone["radius"]
+		var boiling: bool = zone["charge"] > 0.0
+		var warning: bool = zone["warn"] > 0.0
+		var jitter := Vector2.from_angle(motion_time * 6.0 + at.x) * 2.4 if boiling else Vector2.ZERO
+		var rim: Color = WARN if warning else (LAVA if boiling else LAVA.darkened(0.55))
+		draw_circle(at + jitter, radius + 7.0, Color(rim, 0.30), true, -1.0, true)
+		draw_circle(at, radius, Color(LAVA.darkened(0.7), 0.72), true, -1.0, true)
+		if boiling:
+			_glow(at, LAVA, radius * 0.7)
+			draw_circle(at + jitter, radius * 0.55, Color("ffdf7a", 0.5), true, -1.0, true)
+		for crack in 6:
+			var angle := crack * TAU / 6.0 + at.y * 0.02
+			var point := at + Vector2.from_angle(angle) * radius * 0.72
+			draw_line(at, point, Color("ff8a3d", 0.45), 2.2, true)
+		draw_circle(at, radius, rim, false, 2.4, true)
+		if warning:
+			draw_arc(at, radius + 11.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - zone["warn"] / Level.ERUPT_WARN), 32, WARN, 2.4, true)
+
+
+func _draw_eruptions() -> void:
+	for vent in level.eruptions:
+		var at: Vector2 = vent["at"]
+		if vent["warn"] > 0.0:
+			var pulse := 0.5 + 0.5 * sin(motion_time * 14.0)
+			draw_circle(at, 40.0, Color(WARN, 0.22 + 0.2 * pulse), true, -1.0, true)
+			draw_circle(at, 40.0, WARN, false, 2.4, true)
+			draw_arc(at, 44.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - vent["warn"] / Level.ERUPT_WARN), 32, AMBER, 2.6, true)
+		else:
+			draw_circle(at, 22.0, Color(LAVA.darkened(0.6), 0.5), true, -1.0, true)
+			draw_circle(at, 12.0, Color(LAVA, 0.4), true, -1.0, true)
 
 
 func _draw_wall(wall: Wall) -> void:
 	draw_set_transform(wall.center, wall.angle)
 	var face := Rect2(-wall.size * 0.5, wall.size)
 	draw_rect(Rect2(face.position + Vector2(2, 5), face.size).grow(2.0), Color("07081799"))
+	var solid := world_wall_color(false)
+	var energy := world_wall_color(true)
 	match wall.kind:
 		Wall.Kind.SOLID:
-			_bevel(face, Color("29205a"), Color("8583f9"), Color("0d0c30"))
-			_bevel(face.grow(-5.0), Color("211d50"), Color("514caa"), Color("100d31"))
+			_bevel(face, solid.darkened(0.35), solid, Color("0d0c30"))
+			_bevel(face.grow(-5.0), solid.darkened(0.5), solid.darkened(0.2), Color("100d31"))
 		Wall.Kind.RICOCHET:
 			_bevel(face, Color("353046"), Color("d3c2e7"), Color("131229"))
 			for x in range(int(face.position.x) + 5, int(face.end.x) - 13, 15):
 				_poly([Vector2(x, 5), Vector2(x + 5, 5), Vector2(x + 13, -5), Vector2(x + 8, -5)], Color("f4b943"))
 		Wall.Kind.ENERGY:
-			_bevel(face, Color("123952be"), Color("559bd1"), Color("10243d"))
-			draw_line(Vector2(face.position.x, 0), Vector2(face.end.x, 0), Color(CYAN, 0.25), 10.0, true)
+			_bevel(face, Color("123952be"), energy, Color("10243d"))
+			draw_line(Vector2(face.position.x, 0), Vector2(face.end.x, 0), Color(energy, 0.25), 10.0, true)
 			for x in range(int(face.position.x) + 8, int(face.end.x) - 5, 8):
-				draw_circle(Vector2(x, 3), 1.25, CYAN, true, -1.0, true)
-				draw_circle(Vector2(x + 3, -3), 1.0, Color(CYAN, 0.7), true, -1.0, true)
+				draw_circle(Vector2(x, 3), 1.25, energy, true, -1.0, true)
+				draw_circle(Vector2(x + 3, -3), 1.0, Color(energy, 0.7), true, -1.0, true)
 	var cap := Color("8aeaff") if wall.kind == Wall.Kind.ENERGY else Color("a198d7")
 	for x in [face.position.x + 2, face.end.x - 6]:
 		_bevel(Rect2(x, face.position.y, 4, face.size.y), cap.darkened(0.43), cap, Color("25223f"))
 	draw_set_transform(Vector2.ZERO)
+	if level.world_key == "frozen" and wall.kind == Wall.Kind.RICOCHET:
+		_draw_crystal_facet(wall.center, wall.angle + 0.5)
+	elif wall.get_meta("shift", 0.0) > 0.0 and not wall.present:
+		# A phased-out shifting wall keeps a faint ghost so the gap is readable.
+		draw_set_transform(wall.center, wall.angle)
+		draw_rect(Rect2(-wall.size * 0.5, wall.size), Color(level.portal_tint, 0.10), true)
+		draw_set_transform(Vector2.ZERO)
+
+
+func world_wall_color(energy: bool) -> Color:
+	if energy:
+		match level.world_key:
+			"frozen": return Color("9be7ff")
+			"molten": return Color("ffb03d")
+			"quantum": return QUANTA
+			_: return CYAN
+	match level.world_key:
+		"frozen": return Color("bfe6ff")
+		"molten": return Color("ff9a52")
+		"quantum": return Color("cdb3ff")
+		_: return Color("8583f9")
 
 
 func _draw_hazards() -> void:
@@ -326,6 +543,9 @@ func _draw_hazards() -> void:
 		var tint := BANK if shell.bounced else AMBER
 		if shell.owner >= 0:
 			tint = CYAN
+		elif level.world_key == "quantum":
+			# Elite fire reads violet so it stands apart from ordinary shells.
+			tint = QUANTA
 		var at: Vector2 = shell.position
 		var tail: Vector2 = shell.velocity.normalized() * 29.0
 		draw_line(at - tail, at, Color(tint, 0.16), 11.0, true)
@@ -345,8 +565,22 @@ func _draw_warning(at: Vector2, direction: Vector2, remaining: float) -> void:
 
 func _draw_tank(at: Vector2, heading: float, turret: float, disabled: bool) -> void:
 	var steel := Color("756d92")
+	var hot := RED
+	if disabled:
+		hot = BANK
+	elif level.world_key == "frozen":
+		hot = Color("7fe9ff")
+	elif level.world_key == "molten":
+		hot = Color("ff8a3d")
+	elif level.world_key == "quantum":
+		hot = QUANTA
 	var body := Color("9a2737") if not disabled else Color("49405d")
-	var hot := RED if not disabled else BANK
+	if level.world_key == "frozen":
+		body = Color("25455c") if not disabled else body
+	elif level.world_key == "molten":
+		body = Color("54231a") if not disabled else body
+	elif level.world_key == "quantum":
+		body = Color("3c2358") if not disabled else body
 	draw_set_transform(at + Vector2(3, 6), heading)
 	draw_rect(Rect2(-24, -22, 48, 44).grow(2), Color("050614a0"))
 	draw_set_transform(at, heading)
@@ -367,6 +601,10 @@ func _draw_tank(at: Vector2, heading: float, turret: float, disabled: bool) -> v
 	draw_circle(Vector2(1, -1), 5.0, hot, true, -1.0, true)
 	draw_circle(Vector2(1, -1), 2.0, Color("fff1e3"), true, -1.0, true)
 	draw_set_transform(Vector2.ZERO)
+	if level.world_key == "quantum" and not disabled:
+		# An elite crest marks the three-round Quantum shooters.
+		_poly([at + Vector2(0, -44), at + Vector2(-10, -30), at + Vector2(0, -25), at + Vector2(10, -30)], QUANTA)
+		draw_circle(at + Vector2(0, -33), 2.4, GOLD, true, -1.0, true)
 
 
 func _draw_gem(at: Vector2, tint: Color, radius: float, shield: bool) -> void:
@@ -385,6 +623,14 @@ func _draw_gem(at: Vector2, tint: Color, radius: float, shield: bool) -> void:
 	draw_polyline(PackedVector2Array([top, right, bottom, left, top]), tint.lightened(0.57), 1.3, true)
 	if shield:
 		_poly([at + Vector2(-5, -5), at + Vector2(0, -7), at + Vector2(5, -5), at + Vector2(4, 2), at + Vector2(0, 5), at + Vector2(-4, 2)], Color("d1ffdf"))
+
+
+# A frozen extra facet marks crystal banks without changing their reflection logic.
+func _draw_crystal_facet(at: Vector2, angle: float) -> void:
+	draw_set_transform(at, angle)
+	_poly([Vector2(-18, 0), Vector2(0, -9), Vector2(18, 0), Vector2(0, 9)], Color(FROST, 0.5))
+	draw_line(Vector2(-14, 0), Vector2(14, 0), Color(FROST, 0.8), 1.4, true)
+	draw_set_transform(Vector2.ZERO)
 
 
 func _draw_team_ring() -> void:
@@ -431,6 +677,12 @@ func _draw_player(slot: int) -> void:
 		for trail in 3:
 			var tail := at + Vector2(0, trail * 7 - 8) - facing * 14.0
 			draw_line(tail - facing * (23 + trail * 5) * move, tail, Color(color, 0.34 - trail * 0.06), 1.35, true)
+	if level.world_key == "frozen" and level.float_velocity[slot].length() > 40.0:
+		var slide := level.float_velocity[slot].normalized()
+		draw_set_transform(at, 0.0, Vector2(1.0, 0.3))
+		draw_circle(Vector2.ZERO, 17.0, Color(FROST, 0.14), false, 2.0, true)
+		draw_set_transform(Vector2.ZERO)
+		draw_line(at - slide * 26.0, at - slide * 12.0, Color(FROST, 0.3), 1.4, true)
 	draw_set_transform(at + Vector2(0, -lift * 2.0), facing.y * 0.09, Vector2(side, 1))
 	var hip := Vector2(-2, 5)
 	var shoulder := Vector2(2, -7)
@@ -459,8 +711,11 @@ func _joint(start: Vector2, end: Vector2, weight: float, tint: Color) -> void:
 
 
 func _draw_hud() -> void:
+	var accent: Color = level.portal_tint
 	_text(Vector2(37, 33), "LEVEL %d" % level.level_number, 20, INK)
-	_text(Vector2(37, 51), level.level_name, 13, CYAN)
+	_text(Vector2(37, 51), "ARENA %d/%d" % [level.level_number, Layouts.LAST_LEVEL], 12, MUTED)
+	_center(Vector2(214, 24), level.world_name, 12, accent)
+	_center(Vector2(214, 40), level.level_name, 13, INK)
 	_draw_gem(Vector2(592, 27), GOLD, 9, false)
 	_center(Vector2(652, 34), "%d / %d" % [level.points, Level.GOAL], 20, INK)
 	_bevel(Rect2(570, 43, 140, 7), Color("101832"), Color("818ba7"), Color("08091d"))
@@ -523,15 +778,21 @@ func _draw_overlay() -> void:
 			_panel("GemHunt: Ricochet", "Press A to join", "Play solo or with a second controller", CYAN)
 	elif level.phase == Level.Phase.COMPLETE:
 		var result := "%d gold points  /  %d lives left" % [level.points, level.lives]
+		var accent: Color = level.portal_tint
 		if level.has_next_level():
-			_panel("Level complete", result, "Press A for Level %d" % (level.level_number + 1), GOLD)
+			var next := level.level_number + 1
+			var into_world := Layouts.world_for(next)
+			var message := "Press A for Arena %d" % next
+			if int(next) == int(Layouts.first_level_of_world(Layouts.world_index_for(next))):
+				message = "Press A to enter %s" % into_world["name"]
+			_panel("Arena %d cleared" % level.level_number, result, message, accent)
 		elif level.practice_level > 0:
-			_panel("Level complete", result, "Press A to play again", GOLD)
+			_panel("Arena cleared", result, "Press A to play again", accent)
 		else:
-			_panel("Run complete", "All %d arenas cleared  /  %d lives left" % [level.level_number, level.lives], "Press A to start a new run", GOLD)
+			_panel("All 20 arenas cleared", "Four worlds conquered  /  %d lives left" % level.lives, "Press A to start a new run", GOLD)
 	elif level.phase == Level.Phase.GAME_OVER:
-		var action := "Press A to restart at Level 1" if level.practice_level == 0 else "Press A to try again"
-		_panel("Game over", "Level %d  /  %d of %d gold points" % [level.level_number, level.points, Level.GOAL], action, RED)
+		var action := "Press A to restart the campaign" if level.practice_level == 0 else "Press A to try again"
+		_panel("Game over", "%s  /  Level %d  /  %d of %d gold points" % [level.world_name, level.level_number, level.points, Level.GOAL], action, RED)
 	elif not level.controllers_ready():
 		_panel("Controller disconnected", "Press A on a controller to fill the open slot", "Your run will resume", INK)
 
@@ -543,6 +804,10 @@ func _draw_overlay() -> void:
 			var detail := "%s    %d gold    %d stuns" % [Pads.PLAYER_NAMES[slot], level.collected[slot], level.stuns[slot]]
 			var x := 640 if level.player_count == 1 else 515 + slot * 250
 			_center(Vector2(x, 516), detail, 16, Pads.PLAYER_COLORS[slot])
+		if level.phase == Level.Phase.COMPLETE:
+			var record: Dictionary = level.pads.record_for(level.level_number)
+			if record.has("best_points"):
+				_center(Vector2(640, 540), "LOCAL BEST  %d points" % int(record["best_points"]), 13, MUTED)
 
 
 func _panel(title: String, detail: String, action: String, color: Color) -> void:

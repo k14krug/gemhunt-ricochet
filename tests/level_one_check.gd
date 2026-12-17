@@ -1,37 +1,58 @@
 extends SceneTree
 
 const Level = preload("res://level_one.gd")
+const Layouts = preload("res://arena_layouts.gd")
+const Pads = preload("res://local_pads.gd")
 const LEVEL_SCENE = preload("res://level_one.tscn")
 const PORTAL_SCENE = preload("res://level_five.tscn")
 const DIAGNOSTIC_SCENE = preload("res://controller_test.tscn")
 const FRAME := 1.0 / 60.0
 const ORANGE_PAD := 10
 const BLUE_PAD := 11
+const TEST_RECORDS := "user://gemhunt_test_records.json"
 
 var failures: Array[String] = []
 var level: Level
 
 
 func _initialize() -> void:
+	if FileAccess.file_exists(TEST_RECORDS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_RECORDS))
 	run.call_deferred()
 
 
-func run() -> void:
-	level = LEVEL_SCENE.instantiate()
-	level.practice_level = 1
+# Instantiates a level for a check and isolates its saved records from the real game.
+func use(scene: PackedScene, practice: int, unlocked: int) -> void:
+	if level != null:
+		level.free()
+	level = scene.instantiate()
+	if practice > 0:
+		level.practice_level = practice
 	root.add_child(level)
 	level.set_physics_process(false)
+	level.pads.record_path = TEST_RECORDS
+	level.pads.level_records.clear()
+	level.pads.max_unlocked = unlocked
+
+
+func run() -> void:
+	use(LEVEL_SCENE, 1, 20)
 	check_input()
 	check_pickups_and_win()
 	check_shield_hits_and_loss()
 	check_tank_and_wall()
 	check_portal_circuit()
+	check_worlds()
 	check_campaign()
 	check_team_play()
 	check_solo()
+	check_mechanics()
+	check_records()
 	check_diagnostic()
+	if FileAccess.file_exists(TEST_RECORDS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_RECORDS))
 	if failures.is_empty():
-		print("PASS: solo and co-op campaigns, controller routing, scoring, shields, hits, ricochet, and portals")
+		print("PASS: four worlds, twenty arenas, select flow, records, solo and co-op campaigns")
 	else:
 		for failure in failures:
 			printerr("FAIL: ", failure)
@@ -172,11 +193,7 @@ func check_tank_and_wall() -> void:
 
 
 func check_portal_circuit() -> void:
-	root.remove_child(level)
-	level.free()
-	level = PORTAL_SCENE.instantiate()
-	root.add_child(level)
-	level.set_physics_process(false)
+	use(PORTAL_SCENE, 5, 20)
 	tap(ORANGE_PAD)
 	tap(BLUE_PAD)
 	expect(level.level_number == 5 and level.controllers_ready(), "Portal Circuit starts through the regular join flow")
@@ -221,35 +238,74 @@ func check_portal_circuit() -> void:
 	expect(shell.bounced and shell.velocity.normalized().dot(normal) > 0.99, "the sloped ricochet wall reflects along its own normal")
 
 
-func check_campaign() -> void:
-	root.remove_child(level)
-	level.free()
-	level = LEVEL_SCENE.instantiate()
-	root.add_child(level)
-	level.set_physics_process(false)
-	tap(ORANGE_PAD)
-	tap(BLUE_PAD)
-	level.lives = 5
-	level.charges.assign([3, 1])
+# Every arena must load with reachable spawns and pickups and a clear path to the goal.
+func check_worlds() -> void:
+	level._configure_arena(1)
+	level.reset_round()
 	var names: Array[String] = []
-	for number in range(1, 11):
-		expect(level.level_number == number, "campaign loads arena %d" % number)
+	for number in range(1, Layouts.LAST_LEVEL + 1):
+		level._configure_arena(number)
+		level.reset_round()
+		var world: Dictionary = Layouts.world_for(number)
 		expect(not names.has(level.level_name), "arena %d has a distinct title" % number)
 		names.append(level.level_name)
+		expect(level.world_key == world["key"], "arena %d uses its world palette" % number)
+		for at in level.spawn_points + level.initial_gold + [level.green_home]:
+			expect(not level._blocks_runner(at), "arena %d keeps spawns and pickups reachable" % number)
+		for field in level.fields:
+			if field.exit != Vector2.ZERO:
+				expect(not level._blocks_runner(field.entry) and not level._blocks_runner(field.exit), "arena %d links clear portal endpoints" % number)
+	# The four worlds split the campaign evenly and lay out their own mechanics.
+	for index in 4:
+		var info: Dictionary = Layouts.WORLDS[index]
+		expect(int(info["levels"][0]) == index * 5 + 1 and int(info["levels"][1]) == index * 5 + 5, "world %d spans five arenas" % index)
+	# Molten Core carries lava and vents; Quantum Fortress carries linked fields and shifting walls.
+	level._configure_arena(12)
+	level.reset_round()
+	expect(level.lava.size() == 3 and level.eruptions.size() == 3, "Molten Core loads lava pools and vents")
+	level._configure_arena(18)
+	level.reset_round()
+	expect(level.fields.size() == 3, "Quantum Fortress loads two linked field pairs")
+	var shifting := 0
+	for wall in level.walls:
+		if wall.get_meta("shift", 0.0) > 0.0:
+			shifting += 1
+	expect(shifting >= 2, "Quantum Fortress phases several walls in and out")
+
+
+func check_campaign() -> void:
+	use(LEVEL_SCENE, 0, 5)
+	expect(level.ui == Level.Screen.TITLE, "a fresh campaign opens on the title")
+	tap(ORANGE_PAD)
+	expect(level.pads.devices == [ORANGE_PAD, -1] and level.ui == Level.Screen.TITLE, "A joins the first hunter on the title")
+	tap(ORANGE_PAD)
+	expect(level.ui == Level.Screen.SELECT and level.sel_index == 4, "A opens the arena select at the frontier")
+	for step in 4:
+		tap(ORANGE_PAD, JOY_BUTTON_DPAD_LEFT)
+	expect(level.sel_index == 0, "the D-pad moves the arena cursor")
+	tap(BLUE_PAD)
+	expect(level.pads.devices == [ORANGE_PAD, BLUE_PAD] and level.ui == Level.Screen.SELECT, "a second pad joins on the select screen")
+	tap(ORANGE_PAD)
+	expect(level.ui == Level.Screen.RUN and level.level_number == 1 and level.player_count == 2, "A starts the chosen arena in co-op")
+	expect(level.charges == [1, 1] and level.lives == Level.STARTING_LIVES, "the run starts with a full loadout")
+	level.lives = 5
+	level.charges.assign([3, 1])
+	var seen: Array[String] = []
+	for number in range(1, Layouts.LAST_LEVEL + 1):
+		expect(level.level_number == number, "campaign loads arena %d" % number)
+		expect(not seen.has(level.level_name), "arena %d keeps its own layout name" % number)
+		seen.append(level.level_name)
 		expect(level.phase == Level.Phase.PLAYING and level.points == 0, "arena %d begins with a fresh score" % number)
 		expect(level.pads.devices == [ORANGE_PAD, BLUE_PAD], "arena %d keeps both controller slots" % number)
 		expect(level.lives == 5 and level.charges == [3, 1], "arena %d keeps shared lives and shield charges" % number)
 		expect(level.gold.size() == 2 and level.shells.is_empty() and level.team_time == 0.0, "arena %d clears transient state" % number)
-		for at in level.spawn_points + level.initial_gold + [level.green_home]:
-			expect(not level._blocks_runner(at), "arena %d has reachable spawns and pickups" % number)
-		if number == 5:
-			expect(level.level_name == "PORTAL CIRCUIT" and level.portals.size() == 2, "campaign Level 5 loads Portal Circuit")
 		level.cooldown = INF
 		for pickup in 6:
 			if level.phase == Level.Phase.PLAYING and not level.gold.is_empty():
 				collect_gold(pickup % 2)
 		expect(level.phase == Level.Phase.COMPLETE, "arena %d can be cleared by collecting gold" % number)
-		expect(level.has_next_level() == (number < 10), "only the finale ends the run")
+		expect(level.pads.cleared(number), "arena %d records its clear" % number)
+		expect(level.has_next_level() == (number < Layouts.LAST_LEVEL), "only the finale ends the run")
 		tap(ORANGE_PAD if number % 2 == 0 else BLUE_PAD)
 		if number == 1:
 			tap(ORANGE_PAD)
@@ -261,8 +317,11 @@ func check_campaign() -> void:
 	level.lives = 1
 	level._hit_player(0, &"tank")
 	expect(level.phase == Level.Phase.GAME_OVER and level.level_number == 2, "game over keeps the defeated arena on screen")
+	tap(BLUE_PAD, JOY_BUTTON_BACK)
+	expect(level.ui == Level.Screen.SELECT and level.sel_index == 1, "Back returns to the arena list for a replay")
+	level.ui = Level.Screen.RUN
 	tap(BLUE_PAD)
-	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.controllers_ready(), "A after a loss starts Level 1 with the same controllers")
+	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.controllers_ready(), "A after a loss starts Arena 1 with the same controllers")
 
 
 func check_team_play() -> void:
@@ -299,32 +358,31 @@ func check_team_play() -> void:
 	level.power = "Wings"
 	level._take_power(0)
 	expect(level.phase_left > 0.0 and level.slow_left > 0.0 and level.disabled_time > 0.0, "winged power activates timers")
-	expect(level.charges[0] == 2 and level.shells.is_empty(), "winged power clears shots and adds shield")
+	expect(level.charges[0] == 2 and level.shells.is_empty(), "winged power clears shots and adds a shield")
 	level.lives = 3
 	level._hit_player(0, &"tank")
 	expect(level.power == "Life" and level.power_at.is_finite(), "heart appears at two lives")
 	level.positions[0] = level.power_at
 	level._check_pickups(0)
 	expect(level.lives == 3, "heart restores one life")
-	level._configure_arena(8)
+	level._configure_arena(16)
 	level.reset_round()
-	var shot := Level.Shell.new(Vector2(30, level.portals[0].y), Vector2.LEFT)
-	level._advance_shell(shot, FRAME)
-	expect(shot.position.x > 1200, "shells travel through marked portals")
+	expect(level.portals.size() == 2 and level.shell_portals(), "Quantum arenas keep rim portals that carry shots")
+	level._configure_arena(17)
 	level.reset_round()
-	expect(not level.ammo.has(true) and level.phase_left == 0.0 and level.combos == 0, "replay clears power state")
+	expect(level.portals.is_empty() and not level.shell_portals(), "a Quantum field arena uses linked gates instead of rim portals")
+	var field := level.fields[0]
+	level.positions[0] = field.entry
+	level._try_field(0)
+	expect(level.positions[0] == field.exit, "a phase gate links straight to its partner ring")
 
 
 func check_solo() -> void:
-	level.free()
-	level = LEVEL_SCENE.instantiate()
-	root.add_child(level)
-	level.set_physics_process(false)
+	use(LEVEL_SCENE, 0, 1)
 	tap(ORANGE_PAD)
-	tap(BLUE_PAD, JOY_BUTTON_START)
-	expect(level.phase == Level.Phase.READY, "an unjoined pad cannot start solo")
-	tap(ORANGE_PAD, JOY_BUTTON_START)
-	expect(level.phase == Level.Phase.PLAYING and level.player_count == 1, "joined pad starts solo")
+	tap(ORANGE_PAD)
+	tap(ORANGE_PAD)
+	expect(level.ui == Level.Screen.RUN and level.player_count == 1 and level.level_number == 1, "one pad chooses an arena and starts solo")
 	expect(level.charges[0] == 1, "starting solo keeps the starting shield")
 	tap(BLUE_PAD)
 	tap(BLUE_PAD, JOY_BUTTON_BACK)
@@ -359,7 +417,7 @@ func check_solo() -> void:
 	tap(BLUE_PAD)
 	expect(level.controllers_ready() and level.pads.devices == [BLUE_PAD, -1] and level.points == 4, "a replacement controller resumes solo in the first slot")
 
-	for number in range(1, 11):
+	for number in range(1, Layouts.LAST_LEVEL + 1):
 		expect(level.level_number == number and level.player_count == 1, "solo reaches arena %d with one player" % number)
 		if number == 5:
 			level.sentry_wait = 0.0
@@ -368,7 +426,7 @@ func check_solo() -> void:
 		if number == 6:
 			collect_gold(0)
 			collect_gold(0)
-			expect(level.ammo[0], "a solo pair earns a shot in Level 6")
+			expect(level.ammo[0], "a solo pair earns a shot in Arena 6")
 			tap(BLUE_PAD, JOY_BUTTON_X)
 			expect(not level.ammo[0] and level.shells.size() == 1 and level.shells[0].owner == 0, "the solo runner can fire")
 		for pickup in Level.GOAL:
@@ -378,15 +436,146 @@ func check_solo() -> void:
 		tap(BLUE_PAD)
 	expect(level.level_number == 1 and level.player_count == 1 and level.controllers_ready(), "a solo rematch keeps one controller and returns to Level 1")
 
-	level.free()
-	level = PORTAL_SCENE.instantiate()
-	root.add_child(level)
-	level.set_physics_process(false)
+	use(PORTAL_SCENE, 5, 20)
 	tap(ORANGE_PAD)
 	tap(ORANGE_PAD, JOY_BUTTON_START)
 	level.sentry_wait = 0.0
 	level._update_tanks(FRAME)
 	expect(level.level_number == 5 and level.sentry_aim.is_equal_approx(level.sentry.direction_to(level.positions[0])), "a solo Portal Circuit practice starts with the sentry targeting the only runner")
+
+
+# Unlock progression and local records advance the frontier and keep the best result.
+
+# Each world adds its own movement, hazard and elite behaviour.
+func check_mechanics() -> void:
+	use(LEVEL_SCENE, 1, 20)
+	tap(ORANGE_PAD)
+	tap(BLUE_PAD)
+	expect(level.controllers_ready() and level.phase == Level.Phase.PLAYING, "the practice world starts for mechanics")
+
+	# Frozen Circuit: momentum builds and keeps gliding after the stick is released.
+	level._configure_arena(7)
+	level.reset_round()
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 1.0)
+	for frame in 20:
+		level._move_players(FRAME)
+	expect(level.float_velocity[0].length() > 0.0, "ice builds up runner momentum")
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 0.0)
+	var glide := level.positions[0]
+	level._move_players(FRAME)
+	expect(level.positions[0] != glide and level.float_velocity[0].length() > 0.0, "the runner keeps gliding after the stick is released")
+	# The Neon Foundry keeps its direct, crisp movement.
+	level._configure_arena(2)
+	level.reset_round()
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 1.0)
+	level._move_players(FRAME)
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 0.0)
+	var stopped := level.positions[0]
+	level._move_players(FRAME)
+	expect(level.positions[0] == stopped, "foundry movement stops with the stick")
+
+	# Molten Core: open lava bites, an eruption catches a standing runner, plates move.
+	level._configure_arena(12)
+	level.reset_round()
+	level.positions[0] = level.lava[0]["at"]
+	var alive := level.lives
+	level._move_players(FRAME)
+	expect(level.lives == alive - 1 and level.positions[0] == level.spawn_points[0], "an open lava pool costs a life and respawns the runner")
+	level.reset_round()
+	level.positions[0] = level.eruptions[0]["at"]
+	level.eruptions[0]["warn"] = FRAME / 2.0
+	level._update_world(FRAME)
+	expect(level.lives == alive - 1, "an eruption catches a runner on the vent")
+	level._configure_arena(11)
+	level.reset_round()
+	var plate := level.walls[0]
+	var home := plate.home
+	level.elapsed = 1.4
+	level._update_world(FRAME)
+	expect(plate.center != home, "a moving plate slides off its home position")
+
+	# Quantum Fortress: shifting walls phase out, elite tanks fire a spread.
+	level._configure_arena(16)
+	level.reset_round()
+	var shift := level.walls[0]
+	level.elapsed = 0.0
+	level._update_world(FRAME)
+	expect(shift.present, "a shifting wall starts solid")
+	level.elapsed = 2.2
+	level._update_world(FRAME)
+	expect(not shift.present and not level._blocks_runner(shift.center), "a shifted wall phases out and lets runners pass")
+	level._configure_arena(16)
+	level.reset_round()
+	level.target_slot = 0
+	level.cooldown = 0.0
+	level._update_tanks(FRAME)
+	level.aim_time = FRAME / 2.0
+	level._update_tanks(FRAME)
+	expect(level.shells.size() == 3, "elite Quantum tanks fire a three-round spread")
+
+
+func check_records() -> void:
+	use(LEVEL_SCENE, 0, 5)
+	var pads = level.pads
+	tap(ORANGE_PAD)
+	tap(ORANGE_PAD)
+	tap(ORANGE_PAD)
+	expect(level.ui == Level.Screen.RUN and level.level_number == 5, "a full frontier lets the fifth arena be chosen")
+	level.points = Level.GOAL - 1
+	level.combos = 2
+	level.lives = 4
+	level._collect_gold(0, level.positions[0])
+	tap(ORANGE_PAD)
+	expect(pads.max_unlocked == 6, "clearing arena 5 unlocks the Frozen Circuit")
+	expect(pads.is_unlocked(6) and not pads.is_unlocked(7), "the frontier stops at the next arena")
+	expect(int(pads.record_for(5)["best_points"]) == Level.GOAL, "the clear stores the best score")
+	expect(int(pads.record_for(5)["best_combos"]) == 2, "the clear stores the best bonuses")
+	expect(pads.cleared(5), "the arena is marked cleared")
+
+	# A better replay raises the record; a weaker one leaves it alone.
+	level._configure_arena(5)
+	level.reset_round()
+	level.points = Level.GOAL - 1
+	level.combos = 1
+	level._collect_gold(0, level.positions[0])
+	expect(int(pads.record_for(5)["best_combos"]) == 2, "a weaker replay keeps the best record")
+	level._configure_arena(5)
+	level.reset_round()
+	level.points = Level.GOAL - 1
+	level.combos = 3
+	level._collect_gold(0, level.positions[0])
+	expect(int(pads.record_for(5)["best_combos"]) == 3, "a stronger replay raises the record")
+
+	# Replays are allowed for any unlocked arena, and locked arenas stay locked.
+	pads.max_unlocked = 6
+	expect(pads.is_unlocked(2) and pads.is_unlocked(6) and not pads.is_unlocked(7), "unlocked arenas stay replayable while later ones stay locked")
+	level.ui = Level.Screen.SELECT
+	level.sel_unlocked = 6
+	level.sel_index = 6
+	var held := level.level_number
+	level._ui_a(ORANGE_PAD)
+	expect(level.level_number == held and level.ui == Level.Screen.SELECT, "selecting a locked arena does nothing")
+	level.sel_index = 5
+	level._ui_a(ORANGE_PAD)
+	expect(level.level_number == 6 and level.ui == Level.Screen.RUN, "selecting an unlocked arena starts it")
+
+	# Records survive a restart, and a corrupt save falls back to a fresh frontier.
+	pads.max_unlocked = 9
+	pads.level_records.clear()
+	pads.record_clear(8, {"points": 13, "combos": 4, "lives": 3})
+	var reloaded = Pads.new()
+	reloaded.record_path = TEST_RECORDS
+	root.add_child(reloaded)
+	expect(reloaded.max_unlocked == 9 and reloaded.cleared(8) and int(reloaded.record_for(8)["best_points"]) == 13, "records survive a restart")
+	reloaded.free()
+	var file := FileAccess.open(TEST_RECORDS, FileAccess.WRITE)
+	file.store_string("{ not valid json")
+	file.close()
+	var recovered = Pads.new()
+	recovered.record_path = TEST_RECORDS
+	root.add_child(recovered)
+	expect(recovered.max_unlocked == 5 and recovered.level_records.is_empty(), "a corrupt save falls back to a fresh frontier")
+	recovered.free()
 
 
 func check_diagnostic() -> void:

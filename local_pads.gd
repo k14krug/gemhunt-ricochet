@@ -7,13 +7,22 @@ const NO_DEVICE := -1
 const STICK_DEADZONE := 0.2
 const PLAYER_COLORS := [Color("ff9b50"), Color("63c7ff")]
 const PLAYER_NAMES := ["Orange", "Blue"]
+var record_path := "user://gemhunt_records.json"
+const SAVE_VERSION := 1
 
 var devices: Array[int] = [NO_DEVICE, NO_DEVICE]
 var player_limit := 2
+# Menus own pad joining so a single A press does not both join and confirm.
+var accept_join := true
+# Highest level the campaign has unlocked. Levels 1-5 are an open world from the start.
+var max_unlocked := 5
+# Per-level local records: best score, clears and best team bonuses.
+var level_records: Dictionary = {}
 
 
 func _ready() -> void:
 	Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	load_records()
 
 
 func _input(event: InputEvent) -> void:
@@ -21,7 +30,7 @@ func _input(event: InputEvent) -> void:
 		var slot := devices.find(event.device)
 		if slot != -1:
 			a_pressed.emit(slot)
-		else:
+		elif accept_join:
 			slot = devices.find(NO_DEVICE)
 			if slot >= 0 and slot < player_limit:
 				devices[slot] = event.device
@@ -61,3 +70,73 @@ func _on_joy_connection_changed(device: int, connected: bool) -> void:
 	if slot != -1:
 		devices[slot] = NO_DEVICE
 		players_changed.emit()
+
+
+func is_unlocked(level: int) -> bool:
+	return level <= max_unlocked
+
+
+# Records a clear and unlocks the next level. Returns true when this advanced the frontier.
+func record_clear(level: int, record: Dictionary) -> bool:
+	if level <= 0 or level > 20:
+		return false
+	var entry: Dictionary = level_records.get(level, {})
+	entry["cleared"] = true
+	entry["best_points"] = maxi(int(entry.get("best_points", 0)), int(record.get("points", 0)))
+	entry["best_combos"] = maxi(int(entry.get("best_combos", 0)), int(record.get("combos", 0)))
+	entry["best_lives"] = maxi(int(entry.get("best_lives", 0)), int(record.get("lives", 0)))
+	level_records[level] = entry
+	save_records()
+	var before := max_unlocked
+	max_unlocked = maxi(max_unlocked, mini(level + 1, 20))
+	return max_unlocked > before
+
+
+func record_for(level: int) -> Dictionary:
+	return level_records.get(level, {})
+
+
+func cleared(level: int) -> bool:
+	return level_records.has(level)
+
+
+func save_records() -> void:
+	var file := FileAccess.open(record_path, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify({
+		"version": SAVE_VERSION,
+		"max_unlocked": max_unlocked,
+		"levels": level_records,
+	}))
+	file.close()
+
+
+func load_records() -> void:
+	if not FileAccess.file_exists(record_path):
+		return
+	var file := FileAccess.open(record_path, FileAccess.READ)
+	if file == null:
+		return
+	var raw := file.get_as_text()
+	file.close()
+	var json := JSON.new()
+	if json.parse(raw) != OK:
+		return
+	var data: Variant = json.data
+	if typeof(data) != TYPE_DICTIONARY:
+		return
+	# Untrusted local data: clamp the frontier and keep only sane per-level records.
+	max_unlocked = clampi(int(data.get("max_unlocked", 5)), 5, 20)
+	level_records.clear()
+	if data.get("levels") is Dictionary:
+		for key in data["levels"]:
+			var number := int(str(key)) if not (key is int or key is float) else int(key)
+			var entry = data["levels"][key]
+			if number >= 1 and number <= 20 and entry is Dictionary:
+				level_records[number] = {
+					"cleared": true,
+					"best_points": maxi(0, int(entry.get("best_points", 0))),
+					"best_combos": maxi(0, int(entry.get("best_combos", 0))),
+					"best_lives": clampi(int(entry.get("best_lives", 0)), 0, 99),
+				}

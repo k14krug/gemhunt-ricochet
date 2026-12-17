@@ -26,6 +26,10 @@ func _ready() -> void:
 	_make_cue(&"shield", 370.0, 620.0, 0.12)
 	_make_cue(&"block", 1060.0, 440.0, 0.19)
 	_make_cue(&"shot_hit", 210.0, 59.0, 0.26)
+	_make_cue(&"lava", 150.0, 62.0, 0.34)
+	_make_cue(&"erupt", 320.0, 74.0, 0.42)
+	_make_cue(&"warn_erupt", 700.0, 940.0, 0.16)
+	_make_cue(&"unlock", 660.0, 1320.0, 0.5)
 	cues[&"tank"] = cues[&"shot_hit"]
 	cues[&"ricochet_hit"] = cues[&"shot_hit"]
 	_make_cue(&"win", 520.0, 1040.0, 0.36)
