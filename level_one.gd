@@ -25,7 +25,6 @@ const GOLD_SPOTS := [
 
 const GOAL := 10
 const STARTING_LIVES := 6
-const TEAM_WINDOW := 4.0
 const TEAM_BONUS := 2
 const PICKUP_RADIUS := 26.0
 const FIELD_RADIUS := 22.0
@@ -126,6 +125,9 @@ var portal_tint := Color("3cfafa")
 var ui := Screen.TITLE
 var sel_index := 0
 var sel_unlocked := 6
+var intro_number := 0
+var seen_intros: Array[int] = []
+var menu_stick: Dictionary = {}
 
 const POWERS := ["", "", "Slow", "Clear", "Phase", "Vanish", "Clear", "Slow", "Phase", "Wings", "Wings",
 	"Clear", "Slow", "Vanish", "Phase", "Wings", "Slow", "Clear", "Phase", "Vanish", "Wings"]
@@ -154,6 +156,24 @@ var disabled_time := 0.0
 var target_slot := 0
 var shells: Array[Shell] = []
 var result_confirm_frame := -1
+var reward_gold: Array[Vector2] = []
+var rewarded_tanks: Array[bool] = [false, false, false]
+
+
+func difficulty() -> Dictionary:
+	return Layouts.DIFFICULTIES[pads.difficulty]
+
+
+func team_window() -> float:
+	return float(difficulty()["team"])
+
+
+func aim_duration() -> float:
+	return AIM_DURATION * float(difficulty()["warning"])
+
+
+func eruption_warning() -> float:
+	return ERUPT_WARN * float(difficulty()["warning"])
 
 
 func _ready() -> void:
@@ -188,6 +208,7 @@ func _configure_arena(number: int) -> void:
 	rim_outer = world["rim_outer"]
 	rim_inner = world["rim_inner"]
 	portal_tint = world["portal"]
+	$ArenaAudio.refresh_music(world_key)
 	var layout: Dictionary = Layouts.ARENAS.get(number, {})
 	level_name = layout.get("name", "THE FIRST ARENA")
 	spawn_points.assign(layout.get("spawns", SPAWNS))
@@ -236,28 +257,50 @@ func _configure_arena(number: int) -> void:
 func _input(event: InputEvent) -> void:
 	var toggle := false
 	if event is InputEventKey:
-		toggle = event.pressed and not event.echo and event.keycode == KEY_F1
+		toggle = ui == Screen.RUN and event.pressed and not event.echo and event.keycode == KEY_F1
+	elif event is InputEventJoypadMotion and ui == Screen.SELECT and pads.devices.has(event.device):
+		if event.axis in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y]:
+			var key := Vector2i(event.device, event.axis)
+			var direction := int(signf(event.axis_value)) if absf(event.axis_value) > 0.6 else 0
+			if direction != 0 and direction != menu_stick.get(key, 0):
+				_move_selection(direction * (1 if event.axis == JOY_AXIS_LEFT_X else Layouts.LEVELS_PER_WORLD))
+			menu_stick[key] = direction
 	elif event is InputEventJoypadButton and event.pressed:
 		# The title and level-select screens own pad joining, so new pads can
 		# fill a slot before the run begins.
 		if ui != Screen.RUN:
 			if event.button_index == JOY_BUTTON_A:
 				_ui_a(event.device)
-			elif ui == Screen.SELECT and event.button_index in [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT]:
-				_move_selection(-1 if event.button_index == JOY_BUTTON_DPAD_LEFT else 1)
+			elif ui == Screen.SELECT and pads.devices.has(event.device):
+				match event.button_index:
+					JOY_BUTTON_DPAD_LEFT: _move_selection(-1)
+					JOY_BUTTON_DPAD_RIGHT: _move_selection(1)
+					JOY_BUTTON_DPAD_UP: _move_selection(-Layouts.LEVELS_PER_WORLD)
+					JOY_BUTTON_DPAD_DOWN: _move_selection(Layouts.LEVELS_PER_WORLD)
+					JOY_BUTTON_X:
+						pads.difficulty = (pads.difficulty + 1) % Layouts.DIFFICULTIES.size()
+						pads.save_records()
+					JOY_BUTTON_LEFT_SHOULDER:
+						pads.effects_volume = (pads.effects_volume + 25) % 125
+						pads.save_records()
+						$ArenaAudio.apply_mix()
+						$ArenaAudio.play_cue(&"gold", Vector2.ZERO, -1)
+					JOY_BUTTON_RIGHT_SHOULDER:
+						pads.music_volume = (pads.music_volume + 25) % 125
+						pads.save_records()
+						$ArenaAudio.apply_mix()
 			return
 		var slot := pads.devices.find(event.device)
 		match event.button_index:
+			JOY_BUTTON_B:
+				if phase in [Phase.COMPLETE, Phase.GAME_OVER] and not rules_open and slot >= 0 and practice_level == 0:
+					_return_to_select()
 			JOY_BUTTON_BACK:
-				if phase in [Phase.COMPLETE, Phase.GAME_OVER] and not rules_open and (player_count == 2 or slot >= 0):
+				if phase in [Phase.COMPLETE, Phase.GAME_OVER] and not rules_open and slot >= 0 and practice_level == 0:
 					# Back from a result returns to the arena list for a replay.
-					rules_open = false
-					ui = Screen.SELECT
-					sel_unlocked = pads.max_unlocked
-					sel_index = clampi(level_number - 1, 0, sel_unlocked - 1)
-					$ArenaView.queue_redraw()
+					_return_to_select()
 				else:
-					toggle = player_count == 2 or slot >= 0
+					toggle = slot >= 0
 			JOY_BUTTON_START:
 				if phase == Phase.READY and not rules_open and slot == 0:
 					player_count = 1
@@ -269,6 +312,17 @@ func _input(event: InputEvent) -> void:
 	if toggle:
 		rules_open = not rules_open
 		$ArenaView.queue_redraw()
+
+
+func _return_to_select() -> void:
+	rules_open = false
+	intro_number = 0
+	ui = Screen.SELECT
+	pads.accept_join = false
+	menu_stick.clear()
+	sel_unlocked = pads.max_unlocked
+	sel_index = clampi(level_number - 1, 0, sel_unlocked - 1)
+	$ArenaView.queue_redraw()
 
 
 func _ui_a(device: int) -> void:
@@ -293,6 +347,7 @@ func _ui_a(device: int) -> void:
 	_configure_arena(sel_index + 1)
 	reset_round()
 	phase = Phase.PLAYING
+	_show_introduction()
 
 
 func _move_selection(step: int) -> void:
@@ -300,23 +355,36 @@ func _move_selection(step: int) -> void:
 
 
 func _finish_pad_join() -> void:
-	if pads.joined(1):
-		player_count = 2
-	else:
-		player_count = 1
-		pads.player_limit = 1
+	# After a solo run the second slot may be empty, or the first may have disconnected.
+	if not pads.joined(0) and pads.joined(1):
+		pads.devices.assign([pads.devices[1], -1])
+	player_count = 2 if pads.joined(1) else 1
+	pads.player_limit = player_count
 	pads.accept_join = true
 
 
+func _show_introduction() -> void:
+	intro_number = 0
+	if practice_level > 0:
+		return
+	var card := level_number
+	if not Layouts.INTRODUCTIONS.has(card):
+		card = Layouts.first_level_of_world(Layouts.world_index_for(level_number))
+	if Layouts.INTRODUCTIONS.has(card) and not seen_intros.has(card):
+		intro_number = card
+		seen_intros.append(card)
+		result_confirm_frame = Engine.get_process_frames()
+
+
 func _fire(slot: int) -> void:
-	if rules_open or phase != Phase.PLAYING or not controllers_ready() or slot < 0 or not ammo[slot]:
+	if rules_open or intro_number != 0 or phase != Phase.PLAYING or not controllers_ready() or slot < 0 or not ammo[slot]:
 		return
 	ammo[slot] = false
 	var shot := Shell.new(positions[slot], facing[slot])
 	shot.owner = slot
 	shot.velocity *= 1.4
 	shells.append(shot)
-	feedback.emit(&"shot", shot.position, slot)
+	feedback.emit(&"player_shot", shot.position, slot)
 
 
 func _on_players_changed() -> void:
@@ -329,6 +397,13 @@ func _on_players_changed() -> void:
 func _on_a_pressed(slot: int) -> void:
 	if ui != Screen.RUN or rules_open:
 		return
+	if intro_number != 0:
+		# A second confirmation in the same frame cannot skip the introduction.
+		if controllers_ready() and result_confirm_frame != Engine.get_process_frames():
+			intro_number = 0
+			result_confirm_frame = Engine.get_process_frames()
+			$ArenaView.queue_redraw()
+		return
 	match phase:
 		Phase.COMPLETE, Phase.GAME_OVER:
 			if practice_level == 0:
@@ -336,6 +411,10 @@ func _on_a_pressed(slot: int) -> void:
 			if phase == Phase.COMPLETE and has_next_level():
 				_configure_arena(level_number + 1)
 				reset_round(true)
+				_show_introduction()
+			elif phase == Phase.GAME_OVER:
+				_configure_arena(level_number)
+				reset_round()
 			else:
 				_configure_arena(maxi(1, practice_level))
 				reset_round()
@@ -367,8 +446,11 @@ func has_next_level() -> bool:
 
 func reset_round(keep_loadout := false) -> void:
 	points = 0
+	intro_number = 0
+	reward_gold.clear()
+	rewarded_tanks.assign([false, false, false])
 	if not keep_loadout:
-		lives = STARTING_LIVES
+		lives = int(difficulty()["lives"])
 		charges.assign([1, 1])
 		ammo.assign([false, false])
 		heart_given = false
@@ -423,7 +505,7 @@ func reset_round(keep_loadout := false) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if ui != Screen.RUN or rules_open:
+	if ui != Screen.RUN or rules_open or intro_number != 0:
 		return
 	if phase == Phase.READY:
 		_move_players(delta)
@@ -431,7 +513,11 @@ func _physics_process(delta: float) -> void:
 	if phase != Phase.PLAYING or not controllers_ready():
 		return
 	_move_players(delta)
+	if phase != Phase.PLAYING:
+		return
 	_update_world(delta)
+	if phase != Phase.PLAYING:
+		return
 	team_time = maxf(0.0, team_time - delta)
 	if team_time == 0.0:
 		team_slot = -1
@@ -504,7 +590,15 @@ func _update_world(delta: float) -> void:
 			# Shifting walls stagger with `offset` so a pair can alternate open lanes.
 			var offset: float = wall.get_meta("offset", 0.0)
 			wall.center = wall.home
-			wall.present = fposmod(elapsed + offset, shift) < shift * 0.62
+			var cycle := fposmod(elapsed + offset, shift)
+			wall.present = cycle < shift * 0.62
+			var warning_span := minf(shift * 0.38, 0.35 * float(difficulty()["warning"]))
+			var closing := clampf(1.0 - (shift - cycle) / warning_span, 0.0, 1.0)
+			if closing > 0.0 and wall.closing == 0.0:
+				feedback.emit(&"wall_warning", wall.center, -1)
+			if wall.present:
+				closing = 0.0
+			wall.closing = closing
 	if world_key != "molten":
 		return
 	for zone in lava:
@@ -516,7 +610,7 @@ func _update_world(delta: float) -> void:
 		elif zone["charge"] > 0.0:
 			zone["charge"] = maxf(0.0, zone["charge"] - delta)
 			if zone["charge"] == 0.0:
-				zone["warn"] = ERUPT_WARN
+				zone["warn"] = eruption_warning()
 	for vent in eruptions:
 		if vent["warn"] > 0.0:
 			vent["warn"] = maxf(0.0, vent["warn"] - delta)
@@ -529,7 +623,7 @@ func _update_world(delta: float) -> void:
 		else:
 			vent["timer"] = maxf(0.0, vent["timer"] - delta)
 			if vent["timer"] == 0.0:
-				vent["warn"] = ERUPT_WARN
+				vent["warn"] = eruption_warning()
 				feedback.emit(&"warn_erupt", vent["at"], -1)
 
 
@@ -597,7 +691,7 @@ func _update_tanks(delta: float) -> void:
 		var patrol_speed := ELITE_PATROL + 6.0 * (level_number - 1) if world_key == "quantum" else PATROL_SPEED + 6.0 * (level_number - 1)
 		var axis := patrol_start.direction_to(patrol_end)
 		var span := maxf(1.0, patrol_start.distance_to(patrol_end))
-		var travelled := patrol_start.distance_to(patrol) + patrol_direction * patrol_speed * step
+		var travelled := patrol_start.distance_to(patrol) + patrol_direction * patrol_speed * step * float(difficulty()["speed"])
 		if travelled >= span:
 			patrol = patrol_end
 			patrol_direction = -1.0
@@ -624,7 +718,7 @@ func _update_tanks(delta: float) -> void:
 				interval -= 0.25
 			cooldown = maxf(1.0, interval)
 		return
-	cooldown -= step
+	cooldown -= step * float(difficulty()["fire"])
 	if cooldown > 0.0:
 		return
 	# A runner can bait a return by dodging after the warning locks.
@@ -632,7 +726,7 @@ func _update_tanks(delta: float) -> void:
 	if aim_direction == Vector2.ZERO:
 		aim_direction = Vector2.LEFT
 	target_slot = (target_slot + 1) % player_count
-	aim_time = AIM_DURATION
+	aim_time = aim_duration()
 	feedback.emit(&"warning", shooter, -1)
 
 
@@ -646,13 +740,13 @@ func _update_sentry(delta: float) -> void:
 			feedback.emit(&"shot", sentry, -1)
 			sentry_wait = maxf(0.9, 3.0 - 0.22 * (level_number - 5))
 	else:
-		sentry_wait -= delta
+		sentry_wait -= delta * float(difficulty()["fire"])
 		if sentry_wait <= 0.0 and aim_time <= 0.0:
 			sentry_aim = sentry.direction_to(positions[sentry_target])
 			if sentry_aim == Vector2.ZERO:
 				sentry_aim = Vector2.LEFT
 			sentry_target = (sentry_target + 1) % player_count
-			sentry_warning = AIM_DURATION
+			sentry_warning = aim_duration()
 			feedback.emit(&"warning", sentry, -1)
 
 
@@ -660,7 +754,11 @@ func _update_shells(delta: float) -> void:
 	for index in range(shells.size() - 1, -1, -1):
 		var shell := shells[index]
 		shell.remaining -= delta
-		var step := delta * 0.55 if slow_left > 0.0 and shell.owner < 0 else delta
+		var step := delta
+		if shell.owner < 0:
+			step *= float(difficulty()["speed"])
+			if slow_left > 0.0:
+				step *= 0.55
 		if shell.remaining <= 0.0 or _advance_shell(shell, step):
 			shells.remove_at(index)
 		if phase != Phase.PLAYING:
@@ -723,6 +821,7 @@ func _shell_hit(shell: Shell, finish: Vector2) -> bool:
 			_disable(tank, DISABLE_DURATION)
 			if shell.owner >= 0:
 				stuns[shell.owner] += 1
+				_drop_tank_reward(tank, shell.owner)
 			return true
 	if victim == -1:
 		return false
@@ -787,6 +886,8 @@ func warning_end(origin: Vector2, direction: Vector2 = Vector2.ZERO) -> Vector2:
 
 
 func _hit_player(slot: int, cause: StringName) -> void:
+	if phase != Phase.PLAYING or lives <= 0:
+		return
 	if shield_time[slot] > 0.0:
 		if cause != &"tank":
 			feedback.emit(&"block", positions[slot], slot)
@@ -799,6 +900,8 @@ func _hit_player(slot: int, cause: StringName) -> void:
 		heart_given = power == "Life"
 	feedback.emit(cause, positions[slot], slot)
 	positions[slot] = spawn_points[slot]
+	float_velocity[slot] = Vector2.ZERO
+	field_cool[slot] = Vector2.INF
 	protection[slot] = RESPAWN_PROTECTION
 	if lives == 0:
 		phase = Phase.GAME_OVER
@@ -811,6 +914,16 @@ func _check_pickups(slot: int) -> void:
 			gold.remove_at(index)
 			gold_origins.remove_at(index)
 			_collect_gold(slot, at)
+			if phase != Phase.PLAYING:
+				return
+	for index in range(reward_gold.size() - 1, -1, -1):
+		if positions[slot].distance_to(reward_gold[index]) < PICKUP_RADIUS:
+			var at := reward_gold[index]
+			reward_gold.remove_at(index)
+			collected[slot] += 1
+			points += 2
+			feedback.emit(&"reward_gold", at, slot)
+			_finish_if_goal(slot, at)
 			if phase != Phase.PLAYING:
 				return
 	if positions[slot].distance_to(power_at) < PICKUP_RADIUS:
@@ -836,11 +949,42 @@ func _collect_gold(slot: int, at: Vector2) -> void:
 		feedback.emit(&"team", at, slot)
 	else:
 		team_slot = slot
-		team_time = TEAM_WINDOW
+		team_time = team_window()
+	_finish_if_goal(slot, at)
+
+
+func _finish_if_goal(slot: int, at: Vector2) -> void:
 	if points >= GOAL:
 		phase = Phase.COMPLETE
 		_record_clear_now()
 		feedback.emit(&"win", at, slot)
+
+
+func _drop_tank_reward(tank: Vector2, slot: int) -> void:
+	var index := 0 if tank == shooter else (1 if tank == patrol else 2)
+	if rewarded_tanks[index]:
+		return
+	# Drop as close to the tank as possible while keeping the pickup accessible.
+	var candidates: Array[Vector2] = []
+	for distance in [84.0, 124.0, 180.0]:
+		for direction in 8:
+			candidates.append(tank + Vector2.from_angle(TAU * direction / 8.0) * distance)
+	candidates.append_array(gold_spots)
+	for spot in candidates:
+		if not ARENA.grow(-40.0).has_point(spot) or not _has_pickup_clearance(spot):
+			continue
+		if _near_lava_or_vent(spot):
+			continue
+		if gold.any(func(gem: Vector2) -> bool: return gem.distance_to(spot) < 52.0):
+			continue
+		if reward_gold.any(func(gem: Vector2) -> bool: return gem.distance_to(spot) < 52.0):
+			continue
+		if spot.distance_to(power_at) < 52.0:
+			continue
+		reward_gold.append(spot)
+		rewarded_tanks[index] = true
+		feedback.emit(&"reward_drop", spot, slot)
+		return
 
 
 # Saves the clear the moment it happens so records and unlocks survive a quit.
@@ -877,12 +1021,11 @@ func _safe_gold_spot(spot: Vector2) -> bool:
 	for gem in gold:
 		if spot.distance_to(gem) < 110.0:
 			return false
-	for zone in lava:
-		if spot.distance_to(zone["at"]) < zone["radius"] + PICKUP_RADIUS + 8.0:
+	for gem in reward_gold:
+		if spot.distance_to(gem) < 65.0:
 			return false
-	for vent in eruptions:
-		if spot.distance_to(vent["at"]) < 70.0:
-			return false
+	if _near_lava_or_vent(spot):
+		return false
 	if aim_time > 0.0 and _near_shot_lane(spot, shooter, warning_end(shooter)):
 		return false
 	if sentry_warning > 0.0 and _near_shot_lane(spot, sentry, warning_end(sentry, sentry_aim)):
@@ -891,6 +1034,16 @@ func _safe_gold_spot(spot: Vector2) -> bool:
 		if _near_shot_lane(spot, shell.position, shell.position + shell.velocity * 0.5):
 			return false
 	return true
+
+
+func _near_lava_or_vent(spot: Vector2) -> bool:
+	for zone in lava:
+		if spot.distance_to(zone["at"]) < zone["radius"] + PICKUP_RADIUS + 8.0:
+			return true
+	for vent in eruptions:
+		if spot.distance_to(vent["at"]) < 70.0:
+			return true
+	return false
 
 
 func _place_power(kind: String) -> void:

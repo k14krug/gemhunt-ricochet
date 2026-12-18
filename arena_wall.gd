@@ -10,6 +10,7 @@ var size: Vector2
 var angle: float
 var kind: Kind
 var present := true
+var closing := 0.0
 
 
 func _init(at: Vector2, dimensions: Vector2, rotation: float, material: Kind) -> void:
@@ -24,6 +25,7 @@ func _init(at: Vector2, dimensions: Vector2, rotation: float, material: Kind) ->
 func relax() -> void:
 	center = home
 	present = true
+	closing = 0.0
 
 
 func contains(point: Vector2, margin: float) -> bool:

@@ -18,6 +18,9 @@ var accept_join := true
 var max_unlocked := 5
 # Per-level local records: best score, clears and best team bonuses.
 var level_records: Dictionary = {}
+var difficulty := 1
+var effects_volume := 75
+var music_volume := 25
 
 
 func _ready() -> void:
@@ -108,6 +111,9 @@ func save_records() -> void:
 		"version": SAVE_VERSION,
 		"max_unlocked": max_unlocked,
 		"levels": level_records,
+		"difficulty": difficulty,
+		"effects_volume": effects_volume,
+		"music_volume": music_volume,
 	}))
 	file.close()
 
@@ -128,6 +134,9 @@ func load_records() -> void:
 		return
 	# Untrusted local data: clamp the frontier and keep only sane per-level records.
 	max_unlocked = clampi(int(data.get("max_unlocked", 5)), 5, 20)
+	difficulty = clampi(int(data.get("difficulty", 1)), 0, 2)
+	effects_volume = clampi(int(data.get("effects_volume", 75)), 0, 100)
+	music_volume = clampi(int(data.get("music_volume", 25)), 0, 100)
 	level_records.clear()
 	if data.get("levels") is Dictionary:
 		for key in data["levels"]:

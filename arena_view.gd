@@ -31,7 +31,8 @@ const EFFECT_COLORS := {
 	&"gold": GOLD, &"team": GOLD, &"green": GREEN, &"shield": CYAN, &"block": CYAN,
 	&"shot": AMBER, &"bounce": AMBER, &"disable": BANK, &"tank": RED, &"wall_hit": AMBER,
 	&"shot_hit": RED, &"ricochet_hit": BANK, &"portal": CYAN, &"portal_out": CYAN,
-	&"lava": LAVA, &"erupt": WARN, &"warn_erupt": AMBER, &"unlock": GOLD
+	&"lava": LAVA, &"erupt": WARN, &"warn_erupt": AMBER, &"unlock": GOLD,
+	&"reward_drop": GOLD, &"reward_gold": GOLD, &"player_shot": CYAN
 }
 const STATUS_TEXT := {
 	&"block": "shield blocked a shot", &"tank": "hit by tank",
@@ -43,10 +44,18 @@ class Burst:
 	var at: Vector2
 	var color: Color
 	var remaining := 0.44
+	var duration := 0.44
+	var size := 36.0
+	var sparks := 9
 
-	func _init(location: Vector2, tint: Color) -> void:
+	func _init(location: Vector2, tint: Color, cue: StringName) -> void:
 		at = location
 		color = tint
+		if cue in [&"disable", &"reward_drop", &"erupt"]:
+			duration = 0.75
+			size = 62.0
+			sparks = 18
+		remaining = duration
 
 
 @onready var level: Level = get_parent()
@@ -83,6 +92,7 @@ func refresh_world_style() -> void:
 	floor_material.set_shader_parameter("shallow", level.floor_shallow)
 	floor_material.set_shader_parameter("grid", level.floor_line)
 	floor_material.set_shader_parameter("speck", level.floor_dot)
+	floor_material.set_shader_parameter("world", Layouts.world_index_for(level.level_number))
 	queue_redraw()
 
 
@@ -120,13 +130,20 @@ func _closest_runner(at: Vector2) -> Vector2:
 
 func show_feedback(cue: StringName, at: Vector2, slot: int) -> void:
 	if EFFECT_COLORS.has(cue):
-		bursts.append(Burst.new(at, EFFECT_COLORS[cue]))
-	if STATUS_TEXT.has(cue):
+		bursts.append(Burst.new(at, EFFECT_COLORS[cue], cue))
+	if slot >= 0 and STATUS_TEXT.has(cue):
 		_set_status("%s %s" % [Pads.PLAYER_NAMES[slot], STATUS_TEXT[cue]], EFFECT_COLORS[cue])
 	elif cue == &"team":
-		_set_status("+2 GOLD BONUS" if level.player_count == 1 else "+2 TEAMWORK", GOLD)
+		var message := "+2 GOLD BONUS" if level.player_count == 1 else "+2 TEAMWORK"
+		if level.level_number >= Level.SHOT_UNLOCK:
+			message += "  /  %s X READY" % Pads.PLAYER_NAMES[slot].to_upper()
+		_set_status(message, GOLD)
 	elif cue == &"disable":
 		_set_status("TANK OFFLINE", BANK)
+	elif cue == &"reward_drop":
+		_set_status("TANK HIT!  COLLECT THE +2 GEM", GOLD)
+	elif cue == &"reward_gold":
+		_set_status("+2 TANK REWARD", GOLD)
 	elif cue == &"power":
 		_set_status(level.power.to_upper() + "!", CYAN)
 
@@ -165,6 +182,8 @@ func _draw() -> void:
 			_draw_eruptions()
 		for at in level.gold:
 			_draw_gem(at, GOLD, 13.0, false)
+		for at in level.reward_gold:
+			_draw_reward(at)
 		if level.green_cooldown <= 0.0:
 			_draw_gem(level.green_home, GREEN, 12.0, true)
 		if level.power_at.is_finite():
@@ -172,17 +191,20 @@ func _draw() -> void:
 		if level.team_time > 0.0 and level.team_hint.is_finite():
 			_draw_team_ring()
 		for burst in bursts:
-			var fade := burst.remaining / 0.44
-			var radius := lerpf(36.0, 7.0, fade)
+			var fade := burst.remaining / burst.duration
+			var radius := lerpf(burst.size, 7.0, fade)
 			draw_arc(burst.at, radius, 0.0, TAU, 28, Color(burst.color, fade), 2.0, true)
-			for spark in 7:
-				var direction := Vector2.from_angle(TAU * spark / 7.0)
-				draw_line(burst.at + direction * (radius + 1), burst.at + direction * (radius + 7), Color(burst.color, fade), 1.5, true)
+			for spark in burst.sparks:
+				var direction := Vector2.from_angle(TAU * spark / burst.sparks + burst.at.x)
+				var reach := radius * (0.7 + 0.3 * sin(spark * 7.0))
+				draw_line(burst.at + direction * reach, burst.at + direction * (reach + 6 + 8 * fade), Color(burst.color, fade), 2.0, true)
 	for slot in level.player_count:
 		if level.pads.joined(slot):
 			_draw_player(slot)
 	_draw_hud()
 	_draw_overlay()
+	if level.intro_number != 0:
+		_draw_intro()
 	if level.rules_open:
 		_draw_rules()
 
@@ -204,6 +226,78 @@ func _draw_power_icon(at: Vector2, kind: String, radius: float) -> void:
 				_poly([at + Vector2(side * 11, 0) * scale, at + Vector2(side * 28, -10) * scale, at + Vector2(side * 18, 6) * scale], INK)
 
 
+func _draw_reward(at: Vector2) -> void:
+	var radius := 27.0 + sin(motion_time * 5.0) * 3.0
+	draw_arc(at, radius, 0.0, TAU, 32, Color(GOLD, 0.65), 2.5, true)
+	_draw_gem(at, GOLD, 18.0, false)
+	_center(at + Vector2(0, 43), "+2", 18, GOLD)
+
+
+func _draw_intro() -> void:
+	var card: Array = Layouts.INTRODUCTIONS[level.intro_number]
+	var accent := level.portal_tint
+	draw_rect(Level.ARENA, Color("050919df"))
+	_bevel(Rect2(94, 100, 1092, 520), Color("10172e"), accent, Color("080d20"))
+	_text(Vector2(138, 153), "ARENA %d  /  %s" % [level.level_number, level.world_name], 18, accent)
+	_text(Vector2(138, 204), card[0], 40, INK)
+	_bevel(Rect2(138, 245, 306, 277), Color("151c36"), accent.darkened(0.45), Color("080d20"))
+	_draw_intro_illustration(Vector2(291, 383))
+	for row in 3:
+		var y := 292.0 + row * 80.0
+		draw_circle(Vector2(482, y - 7), 5.0, accent, true, -1.0, true)
+		var line: String = card[row + 1]
+		if level.intro_number == 1 and row == 2:
+			line = "Your partner grabs the next gold in time for +2." if level.player_count == 2 else "Grab the next gold in time for +2."
+		_text(Vector2(500, y), line, 20, INK)
+		if row < 2:
+			draw_line(Vector2(482, y + 27), Vector2(1138, y + 27), Color("273650"))
+	var message := "Press A to start" if level.controllers_ready() else "Press A on the missing controller to rejoin"
+	_center(Vector2(640, 577), message, 24, GOLD)
+
+
+func _draw_intro_illustration(at: Vector2) -> void:
+	match level.intro_number:
+		1, 2:
+			_draw_gem(at + Vector2(-65, -38), GOLD, 26, false)
+			_draw_gem(at + Vector2(65, -38), GREEN, 23, true)
+			_draw_runner_mark(at + Vector2(-60, 61), Pads.PLAYER_COLORS[0], Vector2.UP)
+			_draw_runner_mark(at + Vector2(60, 61), Pads.PLAYER_COLORS[1], Vector2.UP)
+		3:
+			_draw_tank(at + Vector2(-79, 42), 0.0, -0.5, false)
+			_draw_wall(Wall.new(at + Vector2(44, -38), Vector2(130, 20), PI / 2, Wall.Kind.RICOCHET))
+			draw_line(at + Vector2(-47, 23), at + Vector2(25, -18), AMBER, 3.0, true)
+			draw_line(at + Vector2(25, -18), at + Vector2(-34, -70), BANK, 3.0, true)
+		4:
+			_draw_wall(Wall.new(at, Vector2(182, 24), 0, Wall.Kind.ENERGY))
+			_draw_runner_mark(at + Vector2(0, 59), Pads.PLAYER_COLORS[1], Vector2.UP)
+			draw_line(at + Vector2(-35, -86), at + Vector2(-35, -18), AMBER, 4.0, true)
+			_glow(at + Vector2(-35, -18), AMBER, 16)
+		5:
+			_draw_portal(at + Vector2(-84, 0), true, true)
+			_draw_portal(at + Vector2(84, 0), false, true)
+			_draw_runner_mark(at, Pads.PLAYER_COLORS[0], Vector2.LEFT)
+		6:
+			_draw_wall(Wall.new(at + Vector2(0, -79), Vector2(200, 20), 0, Wall.Kind.RICOCHET))
+			_draw_runner_mark(at + Vector2(-78, 47), Pads.PLAYER_COLORS[0], Vector2.RIGHT)
+			_draw_tank(at + Vector2(82, 47), PI, PI, true)
+			draw_line(at + Vector2(-48, 47), at + Vector2(46, 47), CYAN, 3.0, true)
+			_draw_reward(at + Vector2(38, -12))
+		11:
+			_glow(at + Vector2(-68, 25), LAVA, 50)
+			draw_circle(at + Vector2(-68, 25), 46, Color("a83919"), true, -1.0, true)
+			draw_circle(at + Vector2(-68, 25), 21, AMBER, true, -1.0, true)
+			_draw_wall(Wall.new(at + Vector2(42, -45), Vector2(145, 20), 0, Wall.Kind.SOLID))
+			draw_circle(at + Vector2(65, 50), 40, WARN, false, 3.0, true)
+			draw_circle(at + Vector2(65, 50), 16, AMBER, true, -1.0, true)
+		16:
+			_draw_field(Level.Field.new(at + Vector2(-80, -60), at + Vector2(80, 55)))
+			var ghost := Wall.new(at, Vector2(100, 19), -0.4, Wall.Kind.SOLID)
+			ghost.present = false
+			ghost.closing = 0.8
+			_draw_wall(ghost)
+			_draw_tank(at + Vector2(72, -55), 0, PI, false)
+
+
 func _draw_rules() -> void:
 	draw_rect(Level.ARENA, Color("050919df"))
 	_bevel(Rect2(76, 42, 1128, 636), Color("10172e"), CYAN, Color("171f46"))
@@ -213,7 +307,7 @@ func _draw_rules() -> void:
 	_text(Vector2(167, 146), "Score %d points to clear an arena" % Level.GOAL, 22, GOLD)
 	_text(Vector2(167, 172), "Collect gold and dodge tanks and their shots.", 17, INK)
 	_heart(Vector2(697, 151))
-	_text(Vector2(722, 146), "Start each run with %d lives" % Level.STARTING_LIVES, 22, RED.lightened(0.2))
+	_text(Vector2(722, 146), "Start each run with %d lives" % int(level.difficulty()["lives"]), 22, RED.lightened(0.2))
 	_text(Vector2(722, 172), "A hit costs one life. In co-op, you share lives.", 17, INK)
 	draw_line(Vector2(640, 211), Vector2(640, 610), Color("324266"))
 
@@ -222,7 +316,7 @@ func _draw_rules() -> void:
 		["Left stick", "Move. Your shot goes where you face."],
 		["A", "Use a shield charge. Green gems add a charge."],
 		["X", "Fire an earned shot to stun a tank (Arena 6+)."],
-		["A on results", "Continue to the next arena or start a new run."]
+		["A on results", "Continue or retry. B returns to arena select."]
 	]
 	for index in controls.size():
 		var y := 255 + index * 29
@@ -230,7 +324,7 @@ func _draw_rules() -> void:
 		_text(Vector2(232, y), controls[index][1], 17, MUTED)
 
 	_text(Vector2(112, 403), "Gold bonus", 22, GOLD)
-	var bonus_example := "Two gems in %d seconds earn %d points" % [int(Level.TEAM_WINDOW), 2 + Level.TEAM_BONUS]
+	var bonus_example := "Two gems in %d seconds earn %d points" % [int(level.team_window()), 2 + Level.TEAM_BONUS]
 	_text(Vector2(112, 437), bonus_example, 20, INK)
 	_text(Vector2(112, 467), "1 per gem + %d bonus. The ring shows the time left." % Level.TEAM_BONUS, 17, MUTED)
 	_text(Vector2(112, 496), "Solo", 17, INK)
@@ -238,7 +332,7 @@ func _draw_rules() -> void:
 	_text(Vector2(112, 524), "Co-op", 17, INK)
 	_text(Vector2(232, 524), "Your partner grabs the next gold gem.", 17, MUTED)
 	_text(Vector2(112, 563), "From Arena %d, the player who finishes the pair earns a shot." % Level.SHOT_UNLOCK, 17, MUTED)
-	_text(Vector2(112, 589), "Your shots pass safely through your partner.", 17, MUTED)
+	_text(Vector2(112, 589), "Shoot a tank: collect its +2 gem (once per tank).", 17, MUTED)
 
 	_draw_rules_arena()
 	_draw_rules_powers()
@@ -253,13 +347,12 @@ func _draw_rules_arena() -> void:
 		["Striped wall", "Bounces shots. Purple rebounds can stun tanks.", GOLD],
 		["Solid wall", "Blocks players and shots.", world_wall_color(false)],
 		["Blue barrier", "Players can run through. Shots stop.", world_wall_color(true)],
-		["Cyan portal", "Run in to cross the arena. Shots travel too,", CYAN]
+		["Rim portal", "Run in to cross the arena. Shots travel too.", CYAN]
 	]
 	for index in rows.size():
 		var y := 255 + index * 27
 		_text(Vector2(668, y), rows[index][0], 17, rows[index][2])
 		_text(Vector2(787, y), rows[index][1], 17, MUTED)
-	_text(Vector2(787, 385), "in every arena from here on.", 17, MUTED)
 	var world_notes := {
 		"frozen": ["Crystal bank", "Flat frozen ricochet. Ice makes runners glide.", FROST],
 		"molten": ["Lava and vents", "Open pools bite. Sliding plates block. Vents erupt.", LAVA],
@@ -317,7 +410,6 @@ func _draw_title() -> void:
 	_center(Vector2(640, 238), "GEMHUNT", 96, INK)
 	_center(Vector2(640, 312), "RICOCHET", 66, accent)
 	_center(Vector2(640, 360), "Four worlds. Twenty arenas. One or two hunters.", 24, MUTED)
-	var live: int = level.pads.devices.size()
 	var left: PackedStringArray = []
 	for slot in 2:
 		if level.pads.joined(slot):
@@ -343,7 +435,7 @@ func _draw_title() -> void:
 		if level.pads.joined(slot):
 			var runner := _idle_runner(slot)
 			_draw_runner_mark(runner, Pads.PLAYER_COLORS[slot], level.facing[slot])
-	if live == 0:
+	if left.is_empty():
 		_center(Vector2(640, 636), "No controller yet. Press A on a pad.", 16, MUTED)
 	_center(Vector2(640, 692), "F11 fullscreen    ESC exits", 14, MUTED)
 
@@ -394,14 +486,16 @@ func _draw_select() -> void:
 			if available:
 				label = ("BEST %d" % int(record["best_points"])) if record.has("best_points") else "READY"
 			_center(tile.get_center() + Vector2(0, 16), label, 13, GOLD if available and chosen else MUTED)
-	_center(Vector2(640, 636), "Left / right or D-pad to change arena    A to play", 17, MUTED)
-	_center(Vector2(640, 664), "Clear an arena to unlock the next one", 14, MUTED)
+	_center(Vector2(640, 614), "Stick / D-pad to select arena     A play     X difficulty", 18, INK)
+	var mode: Dictionary = level.difficulty()
+	_center(Vector2(640, 642), "%s   /   %d lives   /   %ds gold bonus" % [mode["name"], mode["lives"], int(mode["team"])], 20, GOLD)
+	_center(Vector2(640, 677), "LB  Effects %d%%     RB  Music %d%%" % [level.pads.effects_volume, level.pads.music_volume], 17, MUTED)
 
 
-func _draw_portal(at: Vector2, left_side: bool) -> void:
+func _draw_portal(at: Vector2, left_side: bool, illustrate := false) -> void:
 	var tint: Color = level.portal_tint
 	var center := at + Vector2(6.0 if left_side else -6.0, 0.0)
-	if level.shell_portals():
+	if level.shell_portals() or illustrate:
 		draw_circle(center, 36.0, BANK, false, 3.0, true)
 		_center(center + Vector2(0, 83), "SHOTS", 13, BANK)
 	var pulse := 0.85 + 0.15 * sin(motion_time * 4.0)
@@ -413,6 +507,10 @@ func _draw_portal(at: Vector2, left_side: bool) -> void:
 	for band in 4:
 		var radius := 21.0 + fposmod(motion_time * 18.0 + band * 8.0, 31.0)
 		draw_circle(Vector2.ZERO, radius, Color(tint, 0.20 + band * 0.09), false, 1.9, true)
+	for spark in 7:
+		var angle := motion_time * 2.3 + spark * TAU / 7.0
+		var point := Vector2.from_angle(angle) * (24.0 + 15.0 * sin(angle * 1.4))
+		draw_line(point, point.rotated(-0.26), Color(tint.lightened(0.5), 0.62), 2.3, true)
 	draw_circle(Vector2.ZERO, 46.0, Color(tint, 0.35 * pulse), false, 8.0, true)
 	draw_circle(Vector2.ZERO, 44.0, tint, false, 3.0, true)
 	draw_circle(Vector2.ZERO, 41.0, tint.lightened(0.7), false, 1.4, true)
@@ -457,13 +555,21 @@ func _draw_lava() -> void:
 		if boiling:
 			_glow(at, LAVA, radius * 0.7)
 			draw_circle(at + jitter, radius * 0.55, Color("ffdf7a", 0.5), true, -1.0, true)
+		for bubble in 8:
+			var angle := bubble * TAU / 8.0 + at.x * 0.08
+			var cycle := fposmod(motion_time * 0.9 + bubble * 0.27, 1.0)
+			var point := at + Vector2.from_angle(angle) * radius * (0.15 + cycle * 0.68)
+			var size := (3.0 + 5.0 * cycle) * (1.0 - cycle)
+			draw_circle(point, size, Color(AMBER, 0.68 * (1.0 - cycle)), false, 1.6, true)
+			if bubble % 2 == 0:
+				draw_circle(point + Vector2(0, -12.0 * cycle), 2.0, Color(GOLD, (1.0 - cycle) * 0.8), true, -1.0, true)
 		for crack in 6:
 			var angle := crack * TAU / 6.0 + at.y * 0.02
 			var point := at + Vector2.from_angle(angle) * radius * 0.72
 			draw_line(at, point, Color("ff8a3d", 0.45), 2.2, true)
 		draw_circle(at, radius, rim, false, 2.4, true)
 		if warning:
-			draw_arc(at, radius + 11.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - zone["warn"] / Level.ERUPT_WARN), 32, WARN, 2.4, true)
+			draw_arc(at, radius + 11.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - zone["warn"] / level.eruption_warning()), 32, WARN, 2.4, true)
 
 
 func _draw_eruptions() -> void:
@@ -473,7 +579,7 @@ func _draw_eruptions() -> void:
 			var pulse := 0.5 + 0.5 * sin(motion_time * 14.0)
 			draw_circle(at, 40.0, Color(WARN, 0.22 + 0.2 * pulse), true, -1.0, true)
 			draw_circle(at, 40.0, WARN, false, 2.4, true)
-			draw_arc(at, 44.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - vent["warn"] / Level.ERUPT_WARN), 32, AMBER, 2.6, true)
+			draw_arc(at, 44.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - vent["warn"] / level.eruption_warning()), 32, AMBER, 2.6, true)
 		else:
 			draw_circle(at, 22.0, Color(LAVA.darkened(0.6), 0.5), true, -1.0, true)
 			draw_circle(at, 12.0, Color(LAVA, 0.4), true, -1.0, true)
@@ -482,6 +588,16 @@ func _draw_eruptions() -> void:
 func _draw_wall(wall: Wall) -> void:
 	draw_set_transform(wall.center, wall.angle)
 	var face := Rect2(-wall.size * 0.5, wall.size)
+	if not wall.present:
+		var tint := level.portal_tint
+		if wall.closing > 0.0:
+			tint = AMBER
+		draw_rect(face, Color(tint, 0.05 + wall.closing * 0.22), true)
+		draw_rect(face, Color(tint, 0.32 + wall.closing * 0.6), false, 2.0)
+		if wall.closing > 0.0:
+			draw_rect(Rect2(face.position, Vector2(face.size.x * wall.closing, face.size.y)), Color(tint, 0.25))
+		draw_set_transform(Vector2.ZERO)
+		return
 	draw_rect(Rect2(face.position + Vector2(2, 5), face.size).grow(2.0), Color("07081799"))
 	var solid := world_wall_color(false)
 	var energy := world_wall_color(true)
@@ -505,11 +621,6 @@ func _draw_wall(wall: Wall) -> void:
 	draw_set_transform(Vector2.ZERO)
 	if level.world_key == "frozen" and wall.kind == Wall.Kind.RICOCHET:
 		_draw_crystal_facet(wall.center, wall.angle + 0.5)
-	elif wall.get_meta("shift", 0.0) > 0.0 and not wall.present:
-		# A phased-out shifting wall keeps a faint ghost so the gap is readable.
-		draw_set_transform(wall.center, wall.angle)
-		draw_rect(Rect2(-wall.size * 0.5, wall.size), Color(level.portal_tint, 0.10), true)
-		draw_set_transform(Vector2.ZERO)
 
 
 func world_wall_color(energy: bool) -> Color:
@@ -529,6 +640,11 @@ func world_wall_color(energy: bool) -> Color:
 func _draw_hazards() -> void:
 	if level.aim_time > 0.0:
 		_draw_warning(level.shooter, level.aim_direction, level.aim_time)
+		if level.world_key == "quantum":
+			for angle in [-0.22, 0.22]:
+				var direction := level.aim_direction.rotated(angle)
+				var origin := level.shooter + level.aim_direction * 42.0
+				draw_dashed_line(origin, level.warning_end(origin, direction), Color(AMBER, 0.65), 1.5, 10.0, false, true)
 	if level.sentry_warning > 0.0:
 		_draw_warning(level.sentry, level.sentry_aim, level.sentry_warning)
 	var heading := 0.0 if level.patrol_direction > 0.0 else PI
@@ -537,13 +653,18 @@ func _draw_hazards() -> void:
 	_draw_tank(level.shooter, 0.2, turret_angles[1], disabled)
 	if level.sentry.is_finite():
 		_draw_tank(level.sentry, PI, turret_angles[2], level.sentry_off > 0.0)
+	if level.level_number >= Level.SHOT_UNLOCK:
+		var tanks := [level.shooter, level.patrol, level.sentry]
+		for index in tanks.size():
+			if tanks[index].is_finite() and not level.rewarded_tanks[index]:
+				_draw_gem(tanks[index] + Vector2(31, -29), GOLD, 6.0, false)
 	if disabled:
 		_center(level.shooter + Vector2(0, 44), "OFFLINE  %.1fs" % level.disabled_time, 13, BANK)
 	for shell in level.shells:
 		var tint := BANK if shell.bounced else AMBER
 		if shell.owner >= 0:
 			tint = CYAN
-		elif level.world_key == "quantum":
+		elif level.world_key == "quantum" and not shell.bounced:
 			# Elite fire reads violet so it stands apart from ordinary shells.
 			tint = QUANTA
 		var at: Vector2 = shell.position
@@ -560,7 +681,7 @@ func _draw_warning(at: Vector2, direction: Vector2, remaining: float) -> void:
 	draw_line(origin, end, Color(RED, 0.16), 9.0, true)
 	draw_dashed_line(origin, end, AMBER, 1.8, 10.0, false, true)
 	draw_circle(end, 4.0, AMBER, false, 1.3, true)
-	draw_arc(at, 30.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - remaining / Level.AIM_DURATION), 32, AMBER, 2.0, true)
+	draw_arc(at, 30.0, -PI / 2.0, -PI / 2.0 + TAU * (1.0 - remaining / level.aim_duration()), 32, AMBER, 2.0, true)
 
 
 func _draw_tank(at: Vector2, heading: float, turret: float, disabled: bool) -> void:
@@ -635,7 +756,7 @@ func _draw_crystal_facet(at: Vector2, angle: float) -> void:
 
 func _draw_team_ring() -> void:
 	var at := level.team_hint
-	var remaining := level.team_time / Level.TEAM_WINDOW * 8.0
+	var remaining := level.team_time / level.team_window() * 8.0
 	for index in 8:
 		var start := -PI / 2 + index * TAU / 8 + 0.08
 		var span := TAU / 8 - 0.16
@@ -683,6 +804,10 @@ func _draw_player(slot: int) -> void:
 		draw_circle(Vector2.ZERO, 17.0, Color(FROST, 0.14), false, 2.0, true)
 		draw_set_transform(Vector2.ZERO)
 		draw_line(at - slide * 26.0, at - slide * 12.0, Color(FROST, 0.3), 1.4, true)
+		for spark in 6:
+			var distance := fposmod(motion_time * 60.0 + spark * 9.0, 55.0)
+			var point := at - slide * (12.0 + distance) + slide.orthogonal() * sin(spark * 2.0) * 10.0
+			draw_circle(point, 2.4, Color(FROST, 0.7 * (1.0 - distance / 55.0)), true, -1.0, true)
 	draw_set_transform(at + Vector2(0, -lift * 2.0), facing.y * 0.09, Vector2(side, 1))
 	var hip := Vector2(-2, 5)
 	var shoulder := Vector2(2, -7)
@@ -791,7 +916,7 @@ func _draw_overlay() -> void:
 		else:
 			_panel("All 20 arenas cleared", "Four worlds conquered  /  %d lives left" % level.lives, "Press A to start a new run", GOLD)
 	elif level.phase == Level.Phase.GAME_OVER:
-		var action := "Press A to restart the campaign" if level.practice_level == 0 else "Press A to try again"
+		var action := "A retry this arena   /   B select arena" if level.practice_level == 0 else "Press A to try again"
 		_panel("Game over", "%s  /  Level %d  /  %d of %d gold points" % [level.world_name, level.level_number, level.points, Level.GOAL], action, RED)
 	elif not level.controllers_ready():
 		_panel("Controller disconnected", "Press A on a controller to fill the open slot", "Your run will resume", INK)

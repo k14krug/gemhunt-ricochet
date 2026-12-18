@@ -5,6 +5,24 @@ const LAST_LEVEL := 20
 const LEVELS_PER_WORLD := 5
 const WORLD_COUNT := 4
 
+const DIFFICULTIES := [
+	{"name": "CASUAL", "lives": 10, "speed": 0.80, "fire": 0.78, "team": 6.0, "warning": 1.25},
+	{"name": "NORMAL", "lives": 6, "speed": 1.0, "fire": 1.0, "team": 4.0, "warning": 1.0},
+	{"name": "EXPERT", "lives": 4, "speed": 1.18, "fire": 1.25, "team": 3.0, "warning": 0.78},
+]
+
+# The first arena introducing a mechanic gets an illustrated card.
+const INTRODUCTIONS := {
+	1: ["THE HUNT", "Collect gold to reach 10 points.", "A activates a shield. Green gems recharge it.", "Collect two gold gems in time for a bonus."],
+	2: ["MOVING GOLD", "Gold gems now drift around the arena.", "Watch their movement as you approach.", "Special power gems give temporary abilities."],
+	3: ["BANK SHOTS", "Striped walls reflect tank shells.", "Dodge after a tank locks its amber aim line.", "A reflected shell can disable the tank."],
+	4: ["ENERGY BARRIERS", "Glowing energy barriers stop shots.", "You can run straight through them.", "Use them for cover from the tanks."],
+	5: ["PORTAL CIRCUIT", "Enter a glowing rim portal to cross the arena.", "Shots travel through the portals too.", "Watch out for the second shooting tank."],
+	6: ["FROZEN CIRCUIT", "Ice keeps you sliding after you release the stick.", "Finish a gold pair to earn a shot. Aim and press X.", "Shoot a tank to drop a special +2 gold gem!"],
+	11: ["MOLTEN CORE", "Lava pools cost a life. Avoid the orange pools.", "Sliding barriers block your path and stop shells.", "Move away when a vent flashes its warning ring."],
+	16: ["QUANTUM FORTRESS", "Step into either linked gate to teleport.", "Ghost walls become solid and may trap you inside.", "Elite tanks fire three shells. Dodge the whole spread."],
+}
+
 # Each world owns a level range, palette and mechanic profile.
 const WORLDS := [
 	{

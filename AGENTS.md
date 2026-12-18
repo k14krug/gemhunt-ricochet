@@ -10,6 +10,8 @@ The game is a twenty-arena run across four worlds with a playable finale: **Neon
 
 Treat exact arena layouts, difficulty curves, and effect timings as playtest decisions. Keep world data in `arena_layouts.gd` and per-arena behaviour easy to find.
 
+Game over retries the current arena with the selected difficulty's fresh loadout. Brief illustrated cards introduce mechanics as players encounter them. Player-shot tank stuns drop a collectible two-point reward once per tank per arena. Shifting walls can intentionally trap runners: show the open passage and a closing warning clearly. Keep gameplay, difficulty and independent music/effects volume accessible to controllers, and preserve the shared unlock frontier and existing records.
+
 ## Working with Ken
 
 - Follow Ken's current request and the latest decisions he has approved. Use the original game and mockups as references for feel, rules, and visual intent. Use the README for the current setup and run instructions.

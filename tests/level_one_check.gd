@@ -25,9 +25,12 @@ func _initialize() -> void:
 func use(scene: PackedScene, practice: int, unlocked: int) -> void:
 	if level != null:
 		level.free()
+	if FileAccess.file_exists(TEST_RECORDS):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_RECORDS))
 	level = scene.instantiate()
 	if practice > 0:
 		level.practice_level = practice
+	level.get_node("LocalPads").record_path = TEST_RECORDS
 	root.add_child(level)
 	level.set_physics_process(false)
 	level.pads.record_path = TEST_RECORDS
@@ -51,6 +54,7 @@ func run() -> void:
 	check_shifting_walls()
 	check_records()
 	check_unlock_persistence()
+	check_arcade_update()
 	check_diagnostic()
 	if FileAccess.file_exists(TEST_RECORDS):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_RECORDS))
@@ -290,6 +294,7 @@ func check_campaign() -> void:
 	expect(level.pads.devices == [ORANGE_PAD, BLUE_PAD] and level.ui == Level.Screen.SELECT, "a second pad joins on the select screen")
 	tap(ORANGE_PAD)
 	expect(level.ui == Level.Screen.RUN and level.level_number == 1 and level.player_count == 2, "A starts the chosen arena in co-op")
+	dismiss_intro(ORANGE_PAD)
 	expect(level.charges == [1, 1] and level.lives == Level.STARTING_LIVES, "the run starts with a full loadout")
 	level.lives = 5
 	level.charges.assign([3, 1])
@@ -313,6 +318,7 @@ func check_campaign() -> void:
 		if number == 1:
 			tap(ORANGE_PAD)
 			expect(level.level_number == 2 and level.charges == [3, 1], "both pads confirming together preserves shield charges")
+		dismiss_intro(ORANGE_PAD)
 	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.charges == [1, 1], "A after the finale starts a fresh run")
 	level.points = Level.GOAL - 1
 	level._collect_gold(0, level.gold[0])
@@ -324,7 +330,7 @@ func check_campaign() -> void:
 	expect(level.ui == Level.Screen.SELECT and level.sel_index == 1, "Back returns to the arena list for a replay")
 	level.ui = Level.Screen.RUN
 	tap(BLUE_PAD)
-	expect(level.level_number == 1 and level.lives == Level.STARTING_LIVES and level.controllers_ready(), "A after a loss starts Arena 1 with the same controllers")
+	expect(level.level_number == 2 and level.lives == Level.STARTING_LIVES and level.controllers_ready(), "A after a loss retries the defeated arena with the same controllers")
 
 
 func check_team_play() -> void:
@@ -386,6 +392,7 @@ func check_solo() -> void:
 	tap(ORANGE_PAD)
 	tap(ORANGE_PAD)
 	expect(level.ui == Level.Screen.RUN and level.player_count == 1 and level.level_number == 1, "one pad chooses an arena and starts solo")
+	dismiss_intro(ORANGE_PAD)
 	expect(level.charges[0] == 1, "starting solo keeps the starting shield")
 	tap(BLUE_PAD)
 	tap(BLUE_PAD, JOY_BUTTON_BACK)
@@ -437,6 +444,7 @@ func check_solo() -> void:
 				level._collect_gold(0, level.positions[0])
 		expect(level.phase == Level.Phase.COMPLETE, "solo clears arena %d" % number)
 		tap(BLUE_PAD)
+		dismiss_intro(BLUE_PAD)
 	expect(level.level_number == 1 and level.player_count == 1 and level.controllers_ready(), "a solo rematch keeps one controller and returns to Level 1")
 
 	use(PORTAL_SCENE, 5, 20)
@@ -576,6 +584,7 @@ func check_records() -> void:
 	tap(ORANGE_PAD)
 	tap(ORANGE_PAD)
 	expect(level.ui == Level.Screen.RUN and level.level_number == 5, "a full frontier lets the fifth arena be chosen")
+	dismiss_intro(ORANGE_PAD)
 	level.points = Level.GOAL - 1
 	level.combos = 2
 	level.lives = 4
@@ -674,6 +683,115 @@ func check_diagnostic() -> void:
 	tap(BLUE_PAD)
 	expect(diagnostic.pads.devices == [ORANGE_PAD, BLUE_PAD], "original diagnostic still joins both devices")
 	expect(diagnostic.shield_time[0] == 0.0 and diagnostic.shield_time[1] > 0.0, "original diagnostic flashes only the matching shield")
+
+
+func dismiss_intro(device: int) -> void:
+	if level.intro_number != 0:
+		# The suite sends many events in one engine frame. Real players
+		# confirm the card on a later frame.
+		level.result_confirm_frame = -1
+		tap(device)
+		expect(level.intro_number == 0, "A dismisses the introduction")
+		level.result_confirm_frame = -1
+
+
+func check_arcade_update() -> void:
+	use(LEVEL_SCENE, 0, 20)
+	tap(ORANGE_PAD)
+	tap(ORANGE_PAD)
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, -1.0)
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, -1.0)
+	expect(level.sel_index == 18, "holding a stick selects one arena, not a stream of arenas")
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_X, 0.0)
+	tap(ORANGE_PAD, JOY_BUTTON_DPAD_UP)
+	expect(level.sel_index == 13, "D-pad up jumps one world")
+	tap(ORANGE_PAD, JOY_BUTTON_X)
+	expect(level.pads.difficulty == 2, "X selects Expert")
+	tap(ORANGE_PAD, JOY_BUTTON_X)
+	expect(level.pads.difficulty == 0, "X wraps to Casual")
+	tap(ORANGE_PAD, JOY_BUTTON_LEFT_SHOULDER)
+	tap(ORANGE_PAD, JOY_BUTTON_RIGHT_SHOULDER)
+	var saved = Pads.new()
+	saved.record_path = TEST_RECORDS
+	root.add_child(saved)
+	expect(saved.difficulty == 0 and saved.effects_volume == 100 and saved.music_volume == 50, "difficulty and volume settings survive reload")
+	saved.free()
+	level.sel_index = 15
+	tap(ORANGE_PAD)
+	expect(level.player_count == 1 and level.intro_number == 16 and level.lives == 10, "starting Quantum solo shows its card and Casual lives")
+	var before := level.elapsed
+	level._physics_process(1.0)
+	tap(ORANGE_PAD)
+	expect(level.elapsed == before and level.intro_number == 16 and level.charges[0] == 1, "intro pauses play and cannot be skipped by another A in the same frame")
+	dismiss_intro(ORANGE_PAD)
+	expect(level.charges == [1, 1], "dismissing an introduction does not spend a shield")
+	level.phase = Level.Phase.GAME_OVER
+	tap(ORANGE_PAD, JOY_BUTTON_B)
+	expect(level.ui == Level.Screen.SELECT and level.sel_index == 15, "B returns to the defeated arena in the menu")
+	tap(BLUE_PAD)
+	tap(ORANGE_PAD)
+	expect(level.player_count == 2 and level.intro_number == 0 and level.pads.player_limit == 2, "a second pad joins after solo and a seen card stays dismissed")
+	Input.joy_connection_changed.emit(BLUE_PAD, false)
+	tap(BLUE_PAD)
+	expect(level.controllers_ready(), "blue reconnects after switching from solo to co-op")
+	var wall = level.walls[0]
+	level.elapsed = 2.2
+	level._update_world(FRAME)
+	expect(not wall.present and wall.closing > 0.0, "an open shifting wall warns before it closes")
+	level.positions[0] = wall.center
+	level.elapsed = 2.4
+	level._update_world(FRAME)
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_Y, -1.0)
+	level._move_players(FRAME)
+	expect(level.positions[0] == wall.center, "a closing wall intentionally traps a runner")
+	level.elapsed = 4.3
+	level._update_world(FRAME)
+	level._move_players(FRAME)
+	expect(level.positions[0] != wall.center, "a trapped runner escapes when the wall opens")
+	axis(ORANGE_PAD, JOY_AXIS_LEFT_Y, 0.0)
+	level._configure_arena(12)
+	level.reset_round()
+	level.lives = 1
+	level.positions[0] = level.lava[0]["at"]
+	level.positions[1] = level.lava[1]["at"]
+	level._physics_process(FRAME)
+	expect(level.lives == 0 and level.phase == Level.Phase.GAME_OVER, "simultaneous lava hits stop at zero lives")
+	tap(BLUE_PAD)
+	expect(level.lives == 10 and level.level_number == 12 and level.charges == [1, 1], "A retries this arena with Casual lives")
+	level._configure_arena(6)
+	level.reset_round()
+	level._collect_gold(0, level.gold[0])
+	expect(level.team_time == 6.0, "Casual gives six seconds to finish a pair")
+	level._collect_gold(1, level.gold[1])
+	expect(level.ammo[1], "finishing a gold pair earns an X shot")
+	level.positions.assign([Vector2(395, 228), Vector2(515, 228)])
+	level.facing[1] = Vector2.LEFT
+	level.result_confirm_frame = -1
+	tap(BLUE_PAD, JOY_BUTTON_X)
+	for tick in 30:
+		level._update_shells(FRAME)
+	expect(level.reward_gold.size() == 1 and level.rewarded_tanks[0], "a player shot drops a collectable tank reward")
+	if not level.reward_gold.is_empty():
+		var reward := level.reward_gold[0]
+		level.positions[0] = reward
+		var points := level.points
+		level._check_pickups(0)
+		expect(level.points == points + 2 and level.reward_gold.is_empty(), "either partner can collect the special +2 gem")
+	level.disabled_time = 0.0
+	level._drop_tank_reward(level.shooter, 1)
+	expect(level.reward_gold.is_empty(), "the same tank cannot be farmed for more rewards")
+	level.reset_round()
+	expect(not level.rewarded_tanks.has(true), "retrying clears tank reward history")
+	level.pads.difficulty = 2
+	level.reset_round()
+	expect(level.lives == 4 and level.team_window() == 3.0 and level.aim_duration() < Level.AIM_DURATION, "Expert has four lives and shorter warnings and bonuses")
+	level.cooldown = 0.0
+	level._update_tanks(FRAME)
+	expect(is_equal_approx(level.aim_time, level.aim_duration()), "the tank uses the difficulty warning duration")
+	var audio = level.get_node("ArenaAudio")
+	for world in Layouts.WORLDS:
+		var theme: AudioStreamWAV = audio._make_theme(world["key"])
+		expect(theme.loop_mode == AudioStreamWAV.LOOP_FORWARD and theme.data.size() > 0, "world theme generates looping PCM audio")
 
 
 func collect_gold(slot: int) -> void:
