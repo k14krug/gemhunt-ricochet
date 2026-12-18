@@ -68,7 +68,7 @@ Clearing an arena marks its best gold score, best team bonuses and best remainin
 
 ## Verification
 
-Both physical pads passed the standalone fullscreen controller test before Arena 1. Open `controller_test.tscn` in the editor and press **F6** to run that diagnostic again. The current update was checked with Godot 4.8 Standard headless on Linux. Playtest the new cards, difficulty, sound balance, controller vibration and retry flow on native Windows.
+Both physical pads passed the standalone fullscreen controller test before Arena 1. Open `controller_test.tscn` in the editor and press **F6** to run that diagnostic again. The current update was verified on the tested engine, **Godot 4.7.2 Standard (Windows x86_64)**: a clean import, the headless regression suite passing, and a fullscreen render sweep across every arena and screen. Playtest the new cards, difficulty, sound balance, controller vibration and retry flow on native Windows.
 
 Use the console executable alongside the game executable to repeat the import and gameplay checks in Windows PowerShell.
 
