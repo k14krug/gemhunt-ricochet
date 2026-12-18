@@ -28,6 +28,7 @@ const STARTING_LIVES := 6
 const TEAM_WINDOW := 4.0
 const TEAM_BONUS := 2
 const PICKUP_RADIUS := 26.0
+const FIELD_RADIUS := 22.0
 const MOVE_SPEED := 400.0
 const PLAYER_RADIUS := 16.0
 const TANK_RADIUS := 32.0
@@ -109,6 +110,9 @@ var clear_recorded := false
 var lava: Array[Dictionary] = []
 var eruptions: Array[Dictionary] = []
 var fields: Array[Field] = []
+# A runner must step off a phase gate before it can be used again, so arriving
+# at a gate never bounces straight back to the gate they just left.
+var field_cool: Array[Vector2] = [Vector2.INF, Vector2.INF]
 var world_key := "foundry"
 var world_name := "NEON FOUNDRY"
 var world_tag := "THE ORIGINAL ARENA"
@@ -385,6 +389,7 @@ func reset_round(keep_loadout := false) -> void:
 	facing.assign([Vector2.UP, Vector2.UP])
 	shield_time.assign([0.0, 0.0])
 	protection.assign([0.0, 0.0])
+	field_cool.assign([Vector2.INF, Vector2.INF])
 	gold.assign(initial_gold)
 	gold_origins.assign(initial_gold)
 	green_cooldown = 0.0
@@ -475,6 +480,9 @@ func _move_players(delta: float) -> void:
 			positions[slot] = to
 			_try_portal(slot)
 			_try_field(slot)
+		# Re-arm a phase gate once the runner has stepped clear of it.
+		if field_cool[slot].is_finite() and positions[slot].distance_to(field_cool[slot]) > FIELD_RADIUS + 8.0:
+			field_cool[slot] = Vector2.INF
 		shield_time[slot] = maxf(0.0, shield_time[slot] - delta)
 		protection[slot] = maxf(0.0, protection[slot] - delta)
 		for zone in lava:
@@ -488,13 +496,15 @@ func _update_world(delta: float) -> void:
 		var move: Vector2 = wall.get_meta("move", Vector2.ZERO)
 		var shift: float = wall.get_meta("shift", 0.0)
 		var speed: float = wall.get_meta("speed", 1.0)
-		var phase: float = wall.get_meta("phase", 0.0)
 		if move != Vector2.ZERO:
+			var phase: float = wall.get_meta("phase", 0.0)
 			wall.center = wall.home + move * 0.5 * (1.0 - cos(elapsed * speed + phase))
 			wall.present = true
 		elif shift > 0.0:
+			# Shifting walls stagger with `offset` so a pair can alternate open lanes.
+			var offset: float = wall.get_meta("offset", 0.0)
 			wall.center = wall.home
-			wall.present = fposmod(elapsed + phase, shift) < shift * 0.62
+			wall.present = fposmod(elapsed + offset, shift) < shift * 0.62
 	if world_key != "molten":
 		return
 	for zone in lava:
@@ -536,15 +546,30 @@ func shell_portals() -> bool:
 	return not portals.is_empty()
 
 
-# Quantum Fortress fields always link to their partner, no matter the approach side.
+# Quantum Fortress fields link both ways: stepping into either ring sends the
+# runner to the other, whichever direction they approach from.
 func _try_field(slot: int) -> void:
 	for field in fields:
 		if field.exit == Vector2.ZERO:
 			continue
-		if positions[slot].distance_to(field.entry) < 22.0:
-			positions[slot] = field.exit
-			feedback.emit(&"portal", field.exit, slot)
-			return
+		if field_cool[slot].is_finite() and positions[slot].distance_to(field_cool[slot]) <= FIELD_RADIUS:
+			continue
+		var pairing := _field_pair(field, positions[slot])
+		if pairing == Vector2.INF:
+			continue
+		positions[slot] = pairing
+		field_cool[slot] = pairing
+		feedback.emit(&"portal", pairing, slot)
+		return
+
+
+# Returns the partner ring for a runner close to either end, or Vector2.INF.
+func _field_pair(field: Field, at: Vector2) -> Vector2:
+	if at.distance_to(field.entry) < FIELD_RADIUS:
+		return field.exit
+	if at.distance_to(field.exit) < FIELD_RADIUS:
+		return field.entry
+	return Vector2.INF
 
 
 func _try_portal(slot: int) -> void:

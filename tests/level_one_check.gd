@@ -47,7 +47,10 @@ func run() -> void:
 	check_team_play()
 	check_solo()
 	check_mechanics()
+	check_phase_gates()
+	check_shifting_walls()
 	check_records()
+	check_unlock_persistence()
 	check_diagnostic()
 	if FileAccess.file_exists(TEST_RECORDS):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_RECORDS))
@@ -501,7 +504,7 @@ func check_mechanics() -> void:
 	level.elapsed = 0.0
 	level._update_world(FRAME)
 	expect(shift.present, "a shifting wall starts solid")
-	level.elapsed = 2.2
+	level.elapsed = 0.8 * float(shift.get_meta("shift"))
 	level._update_world(FRAME)
 	expect(not shift.present and not level._blocks_runner(shift.center), "a shifted wall phases out and lets runners pass")
 	level._configure_arena(16)
@@ -512,6 +515,58 @@ func check_mechanics() -> void:
 	level.aim_time = FRAME / 2.0
 	level._update_tanks(FRAME)
 	expect(level.shells.size() == 3, "elite Quantum tanks fire a three-round spread")
+
+
+# Phase gates link both ways, and arriving at a gate does not bounce straight back.
+func check_phase_gates() -> void:
+	use(LEVEL_SCENE, 16, 20)
+	tap(ORANGE_PAD)
+	tap(BLUE_PAD)
+	level.reset_round()
+	expect(level.fields.size() == 3 and level.fields[0].exit != Vector2.ZERO, "the Phase Gate arena loads its linked field pair")
+	var field = level.fields[0]
+
+	# Forward: stepping into the entry ring appears at the partner ring.
+	level.positions[0] = field.entry
+	level._try_field(0)
+	expect(level.positions[0] == field.exit, "a runner entering the first ring appears at its partner")
+
+	# Standing on the arrival ring is not sent straight back to the gate just left.
+	level._try_field(0)
+	expect(level.positions[0] == field.exit, "arriving at a gate does not teleport straight back")
+
+	# Reverse: a different runner entering the partner ring arrives at the first.
+	level.positions[1] = field.exit
+	level._try_field(1)
+	expect(level.positions[1] == field.entry, "a runner entering the partner ring appears at the first")
+
+	# After stepping clear of the arrival ring, the entry gate works again.
+	level.positions[0] = field.exit + Vector2(0, Level.FIELD_RADIUS + 40.0)
+	level._move_players(FRAME)
+	level.positions[0] = field.entry
+	level._try_field(0)
+	expect(level.positions[0] == field.exit, "a phase gate re-arms after the runner steps clear")
+	level.reset_round()
+	expect(level.field_cool == [Vector2.INF, Vector2.INF], "a fresh round clears any phase gate lock")
+
+
+# Arena 16's paired shifting walls alternate so one lane is open while the other is shut.
+func check_shifting_walls() -> void:
+	use(LEVEL_SCENE, 16, 20)
+	tap(ORANGE_PAD)
+	tap(BLUE_PAD)
+	level.reset_round()
+	expect(level.walls.size() >= 2, "the Phase Gate arena places its paired walls")
+	var left = level.walls[0]
+	var right = level.walls[1]
+	expect(left.get_meta("offset") != right.get_meta("offset"), "the paired shifting walls stagger their timing")
+	var shift := float(left.get_meta("shift"))
+	level.elapsed = 0.35 * shift
+	level._update_world(FRAME)
+	expect(left.present and not right.present, "the first wall is solid while its partner is phased out")
+	level.elapsed = 0.85 * shift
+	level._update_world(FRAME)
+	expect(not left.present and right.present, "the pair alternates as time advances")
 
 
 func check_records() -> void:
@@ -576,6 +631,36 @@ func check_records() -> void:
 	root.add_child(recovered)
 	expect(recovered.max_unlocked == 5 and recovered.level_records.is_empty(), "a corrupt save falls back to a fresh frontier")
 	recovered.free()
+
+
+# Clearing an arena saves the newly unlocked frontier to disk before the write,
+# so a reload sees the next arena (including the world transitions at 5 and 19).
+func check_unlock_persistence() -> void:
+	# Arena 5 with only five arenas unlocked: clearing it must persist Arena 6.
+	use(LEVEL_SCENE, 0, 5)
+	var pads = level.pads
+	expect(pads.max_unlocked == 5 and not pads.is_unlocked(6), "the frontier starts at arena five")
+	var advanced := pads.record_clear(5, {"points": 10, "combos": 0, "lives": 4})
+	expect(advanced and pads.max_unlocked == 6, "clearing arena five unlocks arena six in memory")
+	var reopened = Pads.new()
+	reopened.record_path = TEST_RECORDS
+	root.add_child(reopened)
+	expect(reopened.max_unlocked == 6 and reopened.is_unlocked(6) and not reopened.is_unlocked(7), "a reload sees the new frontier and stops at arena six")
+	reopened.free()
+
+	# Arena 19 with nineteen arenas unlocked: clearing the last arena of Quantum
+	# Fortress unlocks the Arena 20 finale and survives a reload.
+	pads.max_unlocked = 19
+	pads.level_records.clear()
+	pads.save_records()
+	expect(not pads.is_unlocked(20), "the finale is still locked before arena nineteen is cleared")
+	var finished := pads.record_clear(19, {"points": 12, "combos": 3, "lives": 2})
+	expect(finished and pads.max_unlocked == 20, "clearing arena nineteen unlocks the finale in memory")
+	var finale = Pads.new()
+	finale.record_path = TEST_RECORDS
+	root.add_child(finale)
+	expect(finale.max_unlocked == 20 and finale.is_unlocked(20), "a reload sees the finale unlocked")
+	finale.free()
 
 
 func check_diagnostic() -> void:

@@ -6,7 +6,7 @@ The fullscreen game supports **one or two players** across **four worlds and twe
 |-------|--------|----------|
 | **Neon Foundry** | 1-5 | The original futuristic arena: banks, energy grid and the Portal Circuit. |
 | **Frozen Circuit** | 6-10 | Slippery ice keeps momentum and crystal banks shatter shots back. |
-| **Molten Core** | 11-15 | Open lava bites, moving plates carry you, and telegraphed vents erupt. |
+| **Molten Core** | 11-15 | Open lava bites, solid plates slide across the floor, and telegraphed vents erupt. |
 | **Quantum Fortress** | 16-20 | Linked phase gates, walls that shift in and out, and elite three-round tanks. |
 
 ## Launch on Windows
@@ -36,7 +36,7 @@ Unlocked arenas stay replayable. Open **Select Arena** and pick any cleared or n
 ### World mechanics
 
 - **Frozen Circuit** ice keeps a runner's momentum, so you glide to a stop after the stick is released. The crystal banks are frozen ricochet walls that read with a pale facet.
-- **Molten Core** lava pools cost a life, so ride the moving plates. Marked vents flash a warning ring before they erupt; be clear of the ring.
+- **Molten Core** lava pools cost a life. Solid plates slide across the floor and block runners and shots like any wall, so time your crossing as a plate slides clear. Marked vents flash a warning ring before they erupt; be clear of the ring.
 - **Quantum Fortress** shifting walls phase out to open a lane and phase back in, and elite tanks fire a three-round spread with a violet crest.
 
 **F1** or **View/Back** on either pad pauses the arena and opens the rules. Use the same controls to resume. **F11** toggles fullscreen. **Esc** exits.

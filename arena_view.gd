@@ -262,7 +262,7 @@ func _draw_rules_arena() -> void:
 	_text(Vector2(787, 385), "in every arena from here on.", 17, MUTED)
 	var world_notes := {
 		"frozen": ["Crystal bank", "Flat frozen ricochet. Ice makes runners glide.", FROST],
-		"molten": ["Lava and vents", "Open pools bite. Telegraphed vents erupt.", LAVA],
+		"molten": ["Lava and vents", "Open pools bite. Sliding plates block. Vents erupt.", LAVA],
 		"quantum": ["Linked field", "A phase gate links straight to its partner ring.", QUANTA],
 	}
 	if world_notes.has(level.world_key):

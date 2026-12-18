@@ -86,9 +86,9 @@ func record_clear(level: int, record: Dictionary) -> bool:
 	entry["best_combos"] = maxi(int(entry.get("best_combos", 0)), int(record.get("combos", 0)))
 	entry["best_lives"] = maxi(int(entry.get("best_lives", 0)), int(record.get("lives", 0)))
 	level_records[level] = entry
-	save_records()
 	var before := max_unlocked
 	max_unlocked = maxi(max_unlocked, mini(level + 1, 20))
+	save_records()
 	return max_unlocked > before
 
 

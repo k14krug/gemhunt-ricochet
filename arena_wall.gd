@@ -2,7 +2,7 @@ extends RefCounted
 
 enum Kind { SOLID, RICOCHET, ENERGY, CRYSTAL }
 
-# `home` is the authored position. `center` moves for platforms and shifting walls.
+# `home` is the authored position. `center` moves for sliding plates and shifting walls.
 # An unobstructed wall rests at `home` and reports `present`.
 var home: Vector2
 var center: Vector2
