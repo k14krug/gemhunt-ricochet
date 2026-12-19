@@ -1,0 +1,33 @@
+{
+  "source": "orange_robot_sprite_atlas.png",
+  "frame_width": 216,
+  "frame_height": 216,
+  "hframes": 4,
+  "vframes": 5,
+  "directions": [
+    "south",
+    "south_west",
+    "west",
+    "north_west",
+    "north"
+  ],
+  "poses": [
+    "stand_a",
+    "stride_a",
+    "stand_b",
+    "stride_b"
+  ],
+  "idle_frames": [
+    0,
+    2
+  ],
+  "run_frames": [
+    1,
+    0,
+    3,
+    2
+  ],
+  "body_height": 165,
+  "source_scale": 0.70968,
+  "anchor": "body centre"
+}
