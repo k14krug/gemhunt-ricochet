@@ -127,15 +127,18 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
-## Advances animation state for the arena runners. The artwork itself is painted
+## Advances animation state for the joined hunters. The artwork itself is painted
 ## from _draw, so the characters stay beneath the HUD and the overlays.
 func _advance_runners(delta: float) -> void:
-	if level.ui != Level.Screen.RUN or level.rules_open or level.intro_number != 0:
-		return
+	var arena_live := level.ui == Level.Screen.RUN and not level.rules_open and level.intro_number == 0
 	for slot in 2:
 		if slot >= level.player_count or not level.pads.joined(slot):
 			continue
-		runners[slot].mode = PlayerArt.Mode.ARENA
+		# The title screen shows the same hunter idling while it drifts.
+		var previewing := level.ui == Level.Screen.TITLE
+		if not arena_live and not previewing:
+			continue
+		runners[slot].mode = PlayerArt.Mode.PREVIEW if previewing else PlayerArt.Mode.ARENA
 		runners[slot].advance(delta)
 
 

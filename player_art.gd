@@ -90,11 +90,10 @@ func set_pose(at: Vector2, facing: Vector2, moving: float) -> void:
 	pose_moving = moving
 
 
+## Advances the animation clock. The pose set and the frame rate both follow the
+## movement amount, so previews idle and runners run without extra bookkeeping.
 func advance(delta: float) -> void:
 	motion_time += delta
-	if mode == Mode.PREVIEW:
-		cycle += delta * RUN_FPS / RUN_FRAMES.size()
-		return
 	var running := _moving() > RUN_THRESHOLD
 	var count := RUN_FRAMES.size() if running else IDLE_FRAMES.size()
 	var fps := RUN_FPS if running else IDLE_FPS
