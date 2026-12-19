@@ -79,3 +79,14 @@ $console = $godot -replace '\.exe$', '_console.exe'
 ```
 
 Compare the [Portal Circuit mockup](docs/reference/portal-circuit.png) with the [native Windows screenshot](docs/playtests/portal-circuit-windows.png). The screenshot stages a shield, an active teamwork countdown, and a bank shot in the actual arena for a consistent comparison.
+
+### Character artwork
+
+The hunters are sprite sheets under `assets/characters/player/`, built from the reference atlas in `assets/reference/`. `player_art.gd` renders them and covers eight-way movement, idle and running cycles, shields, respawn protection, shot markers and the Frozen Circuit slide. See [assets/README.md](assets/README.md) for the frame grid and the steps to regenerate or extend the art.
+
+`tests/render_check.gd` and `tests/render_screens.gd` render the game to PNG files in `.shots/` so the art can be reviewed without a display. Run them windowed, not headless:
+
+```bash
+godot --path . --script res://tests/render_check.gd --resolution 1920x1080 --windowed
+```
+

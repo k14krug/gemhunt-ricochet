@@ -5,24 +5,26 @@ const Pads = preload("res://local_pads.gd")
 const Wall = preload("res://arena_wall.gd")
 const FLOOR = preload("res://arena_floor.gdshader")
 const Layouts = preload("res://arena_layouts.gd")
+const Palette = preload("res://arena_palette.gd")
+const PlayerArt = preload("res://player_art.gd")
 const WORLD_TAGS := {
 	"foundry": "Boards, banks and tank fire",
 	"frozen": "Ice slides. Crystal walls.",
 	"molten": "Lava, moving plates, eruptions.",
 	"quantum": "Linked portals. Walls phase out.",
 }
-const INK := Color("f1f5ff")
-const MUTED := Color("a3b0d0")
-const GOLD := Color("ffca42")
-const GREEN := Color("59ff87")
-const RED := Color("fb4e53")
-const AMBER := Color("ff974f")
-const BANK := Color("dc9aff")
-const CYAN := Color("3cfafa")
-const LAVA := Color("ff6a2b")
-const WARN := Color("ff2d1b")
-const FROST := Color("cfefff")
-const QUANTA := Color("d68cff")
+const INK := Palette.INK
+const MUTED := Palette.MUTED
+const GOLD := Palette.GOLD
+const GREEN := Palette.GREEN
+const RED := Palette.RED
+const AMBER := Palette.AMBER
+const BANK := Palette.BANK
+const CYAN := Palette.CYAN
+const LAVA := Palette.LAVA
+const WARN := Palette.WARN
+const FROST := Palette.FROST
+const QUANTA := Palette.QUANTA
 const POWER_COLORS := {
 	"Slow": Color("539bff"), "Clear": BANK, "Phase": INK,
 	"Vanish": Color("ff7cba"), "Wings": GOLD, "Life": RED
@@ -39,6 +41,8 @@ const STATUS_TEXT := {
 	&"shot_hit": "hit by a shell", &"ricochet_hit": "hit by a ricochet",
 	&"lava": "fell in the lava", &"erupt": "caught by an eruption"
 }
+## Character size used by the illustrated intro cards, relative to gameplay.
+const MARK_SCALE := 0.8
 
 class Burst:
 	var at: Vector2
@@ -65,12 +69,14 @@ var status := ""
 var status_color := INK
 var status_time := 0.0
 var motion_time := 0.0
-var stride: Array[float] = [0.0, 0.0]
+var runners: Array[PlayerArt] = []
 var turret_angles: Array[float] = [PI / 2, PI, PI]
 var title_air := 0.0
 
 
 func _ready() -> void:
+	for slot in 2:
+		runners.append(PlayerArt.new(level, slot))
 	var floor_panel := ColorRect.new()
 	floor_panel.position = Level.ARENA.position
 	floor_panel.size = Level.ARENA.size
@@ -100,6 +106,7 @@ func _process(delta: float) -> void:
 	if level.rules_open:
 		return
 	motion_time += delta
+	_advance_runners(delta)
 	if level.ui != Level.Screen.RUN:
 		title_air += delta
 		queue_redraw()
@@ -109,8 +116,6 @@ func _process(delta: float) -> void:
 		bursts[index].remaining -= delta
 		if bursts[index].remaining <= 0.0:
 			bursts.remove_at(index)
-	for slot in level.player_count:
-		stride[slot] += level.moving[slot] * delta * 24.0
 	var patrol_target := _closest_runner(level.patrol) - level.patrol
 	var sentry_target := _closest_runner(level.sentry) - level.sentry if level.sentry.is_finite() else Vector2.LEFT
 	if level.sentry_warning > 0.0:
@@ -120,6 +125,18 @@ func _process(delta: float) -> void:
 		var speed := 22.0 if index == 1 and level.aim_time > 0.0 else 12.0
 		turret_angles[index] = rotate_toward(turret_angles[index], aims[index], delta * speed)
 	queue_redraw()
+
+
+## Advances animation state for the arena runners. The artwork itself is painted
+## from _draw, so the characters stay beneath the HUD and the overlays.
+func _advance_runners(delta: float) -> void:
+	if level.ui != Level.Screen.RUN or level.rules_open or level.intro_number != 0:
+		return
+	for slot in 2:
+		if slot >= level.player_count or not level.pads.joined(slot):
+			continue
+		runners[slot].mode = PlayerArt.Mode.ARENA
+		runners[slot].advance(delta)
 
 
 func _closest_runner(at: Vector2) -> Vector2:
@@ -200,7 +217,7 @@ func _draw() -> void:
 				draw_line(burst.at + direction * reach, burst.at + direction * (reach + 6 + 8 * fade), Color(burst.color, fade), 2.0, true)
 	for slot in level.player_count:
 		if level.pads.joined(slot):
-			_draw_player(slot)
+			runners[slot].draw(self, level.positions[slot])
 	_draw_hud()
 	_draw_overlay()
 	if level.intro_number != 0:
@@ -433,28 +450,32 @@ func _draw_title() -> void:
 		cursor += 300.0
 	for slot in level.player_count:
 		if level.pads.joined(slot):
-			var runner := _idle_runner(slot)
-			_draw_runner_mark(runner, Pads.PLAYER_COLORS[slot], level.facing[slot])
+			var preview := runners[slot]
+			preview.set_mode(PlayerArt.Mode.PREVIEW)
+			preview.set_pose(_idle_runner(slot), level.facing[slot], 0.0)
+			preview.draw(self, preview.pose_position)
 	if left.is_empty():
 		_center(Vector2(640, 636), "No controller yet. Press A on a pad.", 16, MUTED)
 	_center(Vector2(640, 692), "F11 fullscreen    ESC exits", 14, MUTED)
 
 
+## Hunters drift across the title, clear of the logo and the world cards.
 func _idle_runner(slot: int) -> Vector2:
 	var angle := title_air * 0.6 + slot * PI
-	return Vector2(640, 132) + Vector2(cos(angle) * 150.0, sin(angle * 1.3) * 26.0)
+	return Vector2(640, 118) + Vector2(cos(angle) * 300.0, sin(angle * 1.3) * 22.0)
 
 
+## Draws the character artwork at a fixed pose, for the illustrated intro cards.
+## The tint argument mirrors the old marker's convention: orange art for slot 0.
 func _draw_runner_mark(at: Vector2, tint: Color, aim: Vector2) -> void:
+	var player_slot := 1 if tint == Pads.PLAYER_COLORS[1] else 0
 	var facing := aim.normalized() if aim != Vector2.ZERO else Vector2.DOWN
-	_glow(at, tint, 24)
-	draw_set_transform(at + Vector2(3, 7), 0.0, Vector2(1.0, 0.4))
-	draw_circle(Vector2.ZERO, 18, Color("080817a0"), true, -1.0, true)
+	var frame: Array = PlayerArt.framing(facing)
+	var flip: bool = frame[1]
+	var size := PlayerArt.DRAW_SIZE * MARK_SCALE
+	draw_set_transform(at, 0.0, Vector2(-1.0 if flip else 1.0, 1.0))
+	draw_texture_rect_region(PlayerArt.sheet_for(player_slot), Rect2(Vector2.ONE * -size / 2.0, Vector2.ONE * size), frame[0])
 	draw_set_transform(Vector2.ZERO)
-	draw_circle(at, 15.0, tint, true, -1.0, true)
-	draw_circle(at + facing * 6.0 - Vector2(0, 12), 6.0, Color("130e28"), true, -1.0, true)
-	draw_circle(at + facing * 6.0 - Vector2(0, 12), 4.8, tint, true, -1.0, true)
-	draw_line(at + facing * 9.0, at + facing * 24.0, tint.lightened(0.5), 2.6, true)
 
 
 func _draw_select() -> void:
@@ -765,74 +786,6 @@ func _draw_team_ring() -> void:
 		if amount > 0.0:
 			draw_arc(at, 31, start, start + span * amount, 12, Color(GOLD, 0.26), 7.5, true)
 			draw_arc(at, 31, start, start + span * amount, 12, Color("fff0a3"), 2.8, true)
-
-
-func _draw_player(slot: int) -> void:
-	var at := level.positions[slot]
-	var color: Color = Pads.PLAYER_COLORS[slot]
-	if level.ammo[slot]:
-		var tip := at + level.facing[slot] * 34.0
-		var wing := level.facing[slot].orthogonal() * 5.0
-		var base := tip - level.facing[slot] * 8.0
-		_poly([tip, base - wing, base + wing], CYAN)
-	var move := level.moving[slot]
-	var facing := level.facing[slot]
-	var side := -1.0 if facing.x < -0.05 else 1.0
-	var gait := sin(stride[slot]) * move
-	var lift := absf(cos(stride[slot])) * move
-	if level.shield_time[slot] > 0.0:
-		_glow(at, color, 33)
-		draw_circle(at, 33, Color(color, 0.12), true, -1.0, true)
-		draw_circle(at, 33, color.lightened(0.46), false, 2.0, true)
-		for tile in 6:
-			var angle := tile * TAU / 6.0
-			draw_arc(at, 29, angle + 0.12, angle + 0.80, 9, Color(color, 0.38), 1.1, true)
-	elif level.protection[slot] > 0.0:
-		for part in 4:
-			var angle := motion_time * 2.0 + part * TAU / 4.0
-			draw_arc(at, 27, angle, angle + 0.8, 10, color.lightened(0.48), 1.8, true)
-	draw_set_transform(at + Vector2(0, 15), 0.0, Vector2(1.0, 0.36))
-	draw_circle(Vector2.ZERO, 20, Color("080817a0"), true, -1.0, true)
-	draw_set_transform(Vector2.ZERO)
-	if move > 0.35:
-		for trail in 3:
-			var tail := at + Vector2(0, trail * 7 - 8) - facing * 14.0
-			draw_line(tail - facing * (23 + trail * 5) * move, tail, Color(color, 0.34 - trail * 0.06), 1.35, true)
-	if level.world_key == "frozen" and level.float_velocity[slot].length() > 40.0:
-		var slide := level.float_velocity[slot].normalized()
-		draw_set_transform(at, 0.0, Vector2(1.0, 0.3))
-		draw_circle(Vector2.ZERO, 17.0, Color(FROST, 0.14), false, 2.0, true)
-		draw_set_transform(Vector2.ZERO)
-		draw_line(at - slide * 26.0, at - slide * 12.0, Color(FROST, 0.3), 1.4, true)
-		for spark in 6:
-			var distance := fposmod(motion_time * 60.0 + spark * 9.0, 55.0)
-			var point := at - slide * (12.0 + distance) + slide.orthogonal() * sin(spark * 2.0) * 10.0
-			draw_circle(point, 2.4, Color(FROST, 0.7 * (1.0 - distance / 55.0)), true, -1.0, true)
-	draw_set_transform(at + Vector2(0, -lift * 2.0), facing.y * 0.09, Vector2(side, 1))
-	var hip := Vector2(-2, 5)
-	var shoulder := Vector2(2, -7)
-	_limb(hip, Vector2(2 - gait * 9, 11), Vector2(-4 - gait * 13, 18 - lift * 3), color.darkened(0.27))
-	_limb(shoulder, Vector2(7 + gait * 8, -1), Vector2(13 + gait * 11, -5), color.darkened(0.27))
-	_limb(hip, Vector2(2 + gait * 10, 11), Vector2(4 + gait * 14, 18 - (1.0 - lift) * move * 4), color)
-	_joint(hip, shoulder, 9.0, color)
-	_limb(shoulder, Vector2(-6 - gait * 7, 0), Vector2(-2 - gait * 11, -1), color)
-	draw_circle(Vector2(6, -15), 8.0, Color("130e28"), true, -1.0, true)
-	draw_circle(Vector2(6, -15), 6.8, color, true, -1.0, true)
-	draw_arc(Vector2(6, -15), 5.8, -PI, -0.4, 12, color.lightened(0.56), 1.45, true)
-	draw_line(Vector2(8, -15), Vector2(12, -14), Color("fff5df"), 2.3, true)
-	draw_set_transform(Vector2.ZERO)
-
-
-func _limb(start: Vector2, joint: Vector2, tip: Vector2, tint: Color) -> void:
-	_joint(start, joint, 5.0, tint)
-	_joint(joint, tip, 5.0, tint)
-	draw_circle(joint, 2.3, tint.lightened(0.62), true, -1.0, true)
-
-
-func _joint(start: Vector2, end: Vector2, weight: float, tint: Color) -> void:
-	draw_line(start, end, Color("141129"), weight + 3.0, true)
-	draw_line(start, end, tint.darkened(0.18), weight, true)
-	draw_line(start + Vector2(0, -0.8), end + Vector2(0, -0.8), tint.lightened(0.36), weight * 0.36, true)
 
 
 func _draw_hud() -> void:
