@@ -84,6 +84,10 @@ Compare the [Portal Circuit mockup](docs/reference/portal-circuit.png) with the 
 
 The hunters are sprite sheets under `assets/characters/player/`, built from the reference atlas in `assets/reference/`. `player_art.gd` renders them and covers eight-way movement, idle and running cycles, shields, respawn protection, shot markers and the Frozen Circuit slide. See [assets/README.md](assets/README.md) for the frame grid and the steps to regenerate or extend the art.
 
+The [artwork requirements](docs/art-requirements.md) record what the supplied artwork does well, its two measured defects, and the exact frames needed to move shooting, shields, impacts and respawns from procedural primitives to artwork.
+
+The [fullscreen Windows capture](docs/playtests/portal-circuit-windows-2.5d.png) (2560x1440) shows the new characters in Portal Circuit on the tested PC.
+
 `tests/render_check.gd` and `tests/render_screens.gd` render the game to PNG files in `.shots/` so the art can be reviewed without a display. Run them windowed, not headless:
 
 ```bash
